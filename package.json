@@ -1,0 +1,79 @@
+{
+  "name": "dsh-sustain-mode",
+  "version": "1.0.0",
+  "description": "Sustain mode for DeepSeek Harness: budgeted goal loops with verifiable checkpoints, opt-in permission automation, self-contained multi-engine search, and a Super Agent-style team preset.",
+  "license": "MIT",
+  "author": "dsh-sustain-mode contributors",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/wsit1028/dsh-sustain-mode.git"
+  },
+  "homepage": "https://github.com/wsit1028/dsh-sustain-mode#readme",
+  "bugs": {
+    "url": "https://github.com/wsit1028/dsh-sustain-mode/issues"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh-plugin",
+    "dsh",
+    "agent",
+    "goal",
+    "autonomous-agents",
+    "multi-agent",
+    "web-search"
+  ],
+  "engines": {
+    "node": ">=20",
+    "dsh": "^0.3.0-rc.1"
+  },
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./guard": "./sustain.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "sustain.js",
+    "search-core.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "README.md",
+    "README.en.md",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
+    "CHANGELOG.md",
+    "SECURITY.md",
+    "CONTRIBUTING.md",
+    "docs",
+    "icon.svg",
+    "vendor/**",
+    "test/**",
+    "scripts/**"
+  ],
+  "icon": "./icon.svg",
+  "scripts": {
+    "check": "node --check index.js && node --check sustain.js && node --check search-core.js && node --check client.js",
+    "test": "node --test test/sustain.test.mjs test/manifest.test.mjs",
+    "prepack": "node --test test/manifest.test.mjs",
+    "prepublishOnly": "npm run check && npm test"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-sidebar-right",
+        "@deepseek-ai/dsh-client-locale"
+      ]
+    }
+  }
+}

@@ -1,0 +1,45 @@
+name: Bug report
+description: Report a reproducible problem with dsh-sustain-mode.
+title: "[Bug]: "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "Do not include API keys, credentials or private session contents. Security issues belong in Security → Report a vulnerability."
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Plugin version and DSH version.
+      placeholder: "dsh-sustain-mode 1.0.0, DSH 0.3.0-rc.1"
+    validations:
+      required: true
+  - type: dropdown
+    id: preset
+    attributes:
+      label: Preset
+      options:
+        - 持续 · 单线 (sustain-solo)
+        - 持续 · 多线 (sustain-team)
+        - Both / not sure
+        - Not using a Sustain preset
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include the goal, relevant settings and the smallest sequence that shows the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected and actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted evidence
+      description: Relevant checkpoint JSON, guard messages or screenshots with secrets removed.

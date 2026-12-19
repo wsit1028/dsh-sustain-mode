@@ -1,0 +1,632 @@
+import assert from 'node:assert/strict'
+import path from 'node:path'
+import test from 'node:test'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+const DIR = path.dirname(fileURLToPath(import.meta.url))
+const mod = await import(pathToFileURL(path.resolve(DIR, '..', 'sustain.js')).href)
+const searchCore = await import(pathToFileURL(path.resolve(DIR, '..', 'search-core.js')).href)
+
+/** An async iterable that mimics the text-delta + finish stream from ctx.llm.stream. */
+async function* textStream(text) {
+  yield { type: 'block-start', index: 0, blockType: 'text' }
+  yield { type: 'text-delta', index: 0, text }
+  yield { type: 'finish', reason: { kind: 'stop' } }
+}
+
+async function* throwingStream(message) {
+  throw new Error(message)
+  yield { type: 'finish', reason: { kind: 'stop' } }
+}
+
+function reviewAnswer(overrides = {}) {
+  return {
+    risk: 'low',
+    decision: 'allow',
+    consequence: 'Only reads a file in the workspace.',
+    outcome: 'Unblocks the diagnosis.',
+    efficiency: 'Fast and local.',
+    alternative: '',
+    ...overrides,
+  }
+}
+
+/**
+ * Load the real plugin against the small service surface it touches. The state
+ * handle folds the same definition used in production; only DSH's LLM, tools,
+ * approval and goal services are replaced by recorded test doubles.
+ */
+async function harness(options = {}) {
+  let state
+  let seq = 0
+  let llmAnswer = JSON.stringify(reviewAnswer())
+  let llmQueue = []
+  let llmThrows = null
+  const llmCalls = []
+  const steers = []
+  const blocks = []
+  const policySets = []
+  const presetSets = []
+  const approvalEvents = []
+  const registrations = {}
+  const handlers = {}
+  const toolExecutions = []
+  const searchCalls = []
+  const contextProviders = []
+  let searchError = null
+  let searchSources = [{ url: 'https://example.test/result', title: 'Result', snippet: 'A real engine result', seenIn: ['bing'] }]
+  let askAnswers = [{ id: 'sustain-search-clarify', selected: ['Node 24'], custom: '' }]
+  let policy = 'ask'
+  let permissionPresetState = 'custom'
+  let teamEnabled = options.teamEnabled ?? false
+  let teamTasks = []
+  let teamRunning = 0
+
+  const goal = {
+    id: 'G1', revision: 1, objective: 'Fix the alpha parser regression', phase: 'active',
+    activation: 'armed', roundsStarted: 0, createdAt: Date.now(), updatedAt: Date.now(),
+    maxGoalRounds: 256,
+  }
+  const session = {
+    id: 'session-sustain-test',
+    header: { agentPreset: options.preset ?? 'sustain-solo', cwd: 'C:\\work\\alpha' },
+    requestHeader: () => ({ config: { provider: 'deepseek-official', model: 'deepseek-flash' } }),
+  }
+  const agent = {
+    id: session.id,
+    session,
+    steer(message) { steers.push(message) },
+  }
+
+  const ctx = {
+    sessionProjections: {
+      register: async definition => {
+        registrations.projection = definition
+        return { stateOf: () => state, dispose() {} }
+      },
+    },
+    on(name, fn, options) {
+      handlers[name] = fn
+      if (options) registrations[`${name}-options`] = options
+      return () => {}
+    },
+    tools: {
+      guard(fn) { registrations.guard = fn; return () => {} },
+      register(tool) { registrations[tool.name] = tool; return () => {} },
+      execute: async input => {
+        toolExecutions.push(input)
+        if (input.calls[0].name === 'ask_user_question') {
+          const value = { answers: askAnswers }
+          return {
+            results: [{ callId: input.calls[0].id, result: { isError: false, value, content: [{ type: 'text', text: JSON.stringify(value) }] } }],
+            additionalContexts: [],
+            concluded: false,
+          }
+        }
+        return {
+          results: [{
+            callId: input.calls[0].id,
+            result: {
+              isError: false,
+              value: { content: 'A built-in search answer', sources: [{ url: 'https://example.test/a', title: 'A' }], truncated: false },
+              content: [{ type: 'text', text: 'Sources:\n- [A](https://example.test/a)' }],
+            },
+          }],
+          additionalContexts: [],
+          concluded: false,
+        }
+      },
+    },
+    searchRunner: async input => {
+      searchCalls.push(input)
+      if (searchError !== null) throw new Error(searchError)
+      return {
+        provider: input.engine === 'multi' ? 'multi' : 'bing',
+        engineNames: input.engine === 'multi' ? ['bing', 'exa'] : ['bing'],
+        sources: searchSources.map(source => ({ ...source })),
+        notes: [], attempted: [], truncated: false,
+      }
+    },
+    systemPrompt: {
+      section() { return () => {} },
+      context(provider) { contextProviders.push(provider); return () => {} },
+    },
+    commands: { register(command) { registrations.command = command; return () => {} } },
+    agentPresets: { presetForSession: () => 'sustain-solo' },
+    approval: {
+      config: { policy: 'ask' },
+      overrideOf: () => policy,
+      setPolicy(_, next) { policy = next; policySets.push(next) },
+    },
+    permissionPresets: {
+      current: () => permissionPresetState,
+      set(_, name) { presetSets.push(name); permissionPresetState = name },
+    },
+    agentTeams: {
+      isEnabled: () => teamEnabled,
+      async setEnabled(_, enabled) { teamEnabled = enabled },
+      listTasks: () => teamTasks,
+    },
+    subagents: {
+      capacityOf: () => ({ running: teamRunning, limit: 16 }),
+    },
+    llm: {
+      stream(options) {
+        llmCalls.push(options)
+        if (llmThrows !== null) return throwingStream(llmThrows)
+        return textStream(llmQueue.length > 0 ? llmQueue.shift() : llmAnswer)
+      },
+    },
+    goals: {
+      get: () => goal,
+      block(_, ref, reason) { blocks.push({ ref, reason }); return { ...goal, phase: 'blocked', blockedReason: reason } },
+      pause() { return { ...goal, phase: 'paused' } },
+    },
+  }
+
+  await mod.apply(ctx, {})
+
+  const definition = registrations.projection
+  state = definition.init(session.header)
+
+  function feed(type, data) {
+    state = definition.apply(state, { type, seq: seq++, time: Date.now(), data })
+    return state
+  }
+
+  function setConfig(patch) {
+    return feed('command/run', { name: 'sustain', args: `config ${JSON.stringify(patch)}` })
+  }
+
+  function request(overrides = {}) {
+    return {
+      agent,
+      toolName: 'pwsh',
+      callId: 'c1',
+      reason: 'Need to inspect a protected service configuration',
+      ...overrides,
+    }
+  }
+
+  return {
+    ctx, session, agent, definition, getState: () => state,
+    feed, setConfig, request, handlers, registrations, toolExecutions,
+    steers, blocks, policySets, presetSets, approvalEvents,
+    getPolicy: () => policy,
+    getPermissionPresetState: () => permissionPresetState,
+    setPolicyValue: (value) => { policy = value },
+    setPermissionPresetState: (value) => { permissionPresetState = value },
+    setLlmAnswer: (value) => { llmAnswer = value; llmThrows = null; llmQueue = [] },
+    setLlmQueue: (values) => { llmQueue = [...values]; llmThrows = null },
+    failLlm: (message) => { llmThrows = message; llmAnswer = null; llmQueue = [] },
+    setSearchError: (message) => { searchError = message },
+    setSearchSources: (sources) => { searchSources = sources },
+    setAskAnswers: (answers) => { askAnswers = answers },
+    setTeamTasks: (tasks) => { teamTasks = tasks },
+    setTeamRunning: (running) => { teamRunning = running },
+    isTeamEnabled: () => teamEnabled,
+    llmCalls, searchCalls, contextProviders,
+  }
+}
+
+test('config defaults, parsing, and concise/permission/search validation', () => {
+  const defaults = mod.resolveDefaults({})
+  assert.equal(defaults.permissionMode, 'off')
+  assert.equal(defaults.reviewTimeoutSec, 20)
+  assert.equal(defaults.enhancedSearch, false)
+  assert.equal(defaults.searchQueries, 3)
+  assert.equal(defaults.searchUseGoal, true)
+  assert.equal(defaults.searchStyle, 'precise')
+  assert.equal(defaults.searchEngine, 'auto')
+  assert.equal(defaults.searchFallback, true)
+  assert.equal(defaults.searchSafe, 'off')
+  assert.equal(defaults.searchLang, 'zh')
+  assert.equal(defaults.searchPromptMode, 'auto')
+  assert.equal(defaults.searchTimeoutSec, 30)
+  assert.equal(defaults.teamMaxWorkers, 3)
+  assert.equal(defaults.teamMaxTasks, 24)
+  assert.equal(defaults.teamRequireReview, true)
+  assert.equal(defaults.teamDelegationBoost, true)
+  assert.equal(defaults.concise, true)
+
+  const parsed = mod.parseSustainInput('config {"permissionMode":"review","reviewTimeoutSec":45,"enhancedSearch":true,"searchQueries":2,"searchUseGoal":false,"searchStyle":"explore"}')
+  assert.deepEqual(parsed, {
+    kind: 'config',
+    patch: {
+      permissionMode: 'review', reviewTimeoutSec: 45, enhancedSearch: true,
+      searchQueries: 2, searchUseGoal: false, searchStyle: 'explore',
+    },
+  })
+  assert.equal(mod.parseSustainInput('config {"permissionMode":"yolo"}'), null)
+  assert.equal(mod.parseSustainInput('config {"searchStyle":"wild"}'), null)
+  assert.equal(mod.parseSustainInput('config {"enhancedSearch":"yes"}'), null)
+  assert.equal(mod.parseSustainInput('config {"searchQueries":6}'), null)
+  const tiered = mod.parseSustainInput('config {"searchPromptMode":"ask","searchEngine":"multi","searchFallback":false,"searchSafe":"strict","searchLang":"en","searchTimeoutSec":75}')
+  assert.deepEqual(tiered, {
+    kind: 'config',
+    patch: {
+      searchPromptMode: 'ask', searchEngine: 'multi', searchFallback: false,
+      searchSafe: 'strict', searchLang: 'en', searchTimeoutSec: 75,
+    },
+  })
+  assert.equal(mod.parseSustainInput('config {"searchPromptMode":"unknown"}'), null)
+  assert.equal(mod.parseSustainInput('config {"searchEngine":"google"}'), null)
+  assert.deepEqual(mod.parseSustainInput('config {"minutes":1440,"rounds":100,"teamMaxWorkers":5,"teamMaxTasks":40,"teamRequireReview":false}'), {
+    kind: 'config',
+    patch: { minutes: 1440, rounds: 100, teamMaxWorkers: 5, teamMaxTasks: 40, teamRequireReview: false },
+  })
+})
+
+test('reviewer output accepts a safe allow and rejects high-risk or malformed allows', () => {
+  assert.equal(mod.parseReviewerAnswer(JSON.stringify(reviewAnswer()))?.decision, 'allow')
+  assert.equal(mod.parseReviewerAnswer(JSON.stringify(reviewAnswer({ risk: 'high' }))), null)
+  assert.equal(mod.parseReviewerAnswer('{}'), null)
+  assert.equal(mod.parseReviewerAnswer('not json'), null)
+
+  const redirect = mod.parseReviewerAnswer(JSON.stringify(reviewAnswer({
+    risk: 'high', decision: 'redirect', alternative: 'NONE — the user must raise the UAC prompt.',
+  })))
+  assert.equal(redirect?.decision, 'redirect')
+  assert.match(redirect.alternative, /^NONE/)
+})
+
+test('selected preset fixes the old standard-header bug (uses agent-preset/selected)', async () => {
+  // Mirrors the Greeting session: header says standard, selection event says sustain-solo.
+  const h = await harness()
+  let s = h.definition.init({ agentPreset: 'standard', cwd: 'C:\\work' })
+  s = h.definition.apply(s, { type: 'permission/preset', seq: 0, time: 0, data: { preset: 'danger-full-access' } })
+  assert.equal(s.supported, false)
+  s = h.definition.apply(s, { type: 'agent-preset/selected', seq: 1, time: 1, data: { agentPreset: 'sustain-solo' } })
+  assert.equal(s.supported, true)
+  assert.equal(s.permissionPreset, 'danger-full-access')
+  assert.equal(h.definition.wire.view(s).supported, true)
+})
+
+test('approval/request listener is prepended; modes ask/off fall through, readonly allows only its allowlist', async () => {
+  const h = await harness()
+  assert.deepEqual(h.registrations['approval/request-options'], { prepend: true })
+
+  h.setConfig({ permissionMode: 'off' })
+  let nextCalled = 0
+  const next = async () => { nextCalled++; return 'NEXT' }
+  assert.equal(await h.handlers['approval/request'](h.request(), next), 'NEXT')
+  assert.equal(nextCalled, 1)
+  assert.equal(h.llmCalls.length, 0)
+
+  h.setConfig({ permissionMode: 'ask' })
+  assert.equal(await h.handlers['approval/request'](h.request(), next), 'NEXT')
+  assert.equal(nextCalled, 2)
+
+  h.setConfig({ permissionMode: 'readonly' })
+  assert.equal(await h.handlers['approval/request'](h.request({ toolName: 'read' }), next), 'allowed-once')
+  assert.equal(await h.handlers['approval/request'](h.request({ toolName: 'pwsh' }), next), 'NEXT')
+  assert.equal(nextCalled, 3)
+})
+
+test('auto-review allow path calls the reviewer and grants allowed-once', async () => {
+  const h = await harness()
+  h.setConfig({ permissionMode: 'review', reviewTimeoutSec: 20 })
+  h.feed('tool/call', { turn: 1, step: 1, callId: 'c1', name: 'pwsh', arguments: '{"command":"Get-Item C:\\\\work\\\\alpha\\\\config.json"}' })
+  h.setLlmAnswer(JSON.stringify(reviewAnswer()))
+
+  const outcome = await h.handlers['approval/request'](h.request(), async () => 'NEXT')
+  assert.equal(outcome, 'allowed-once')
+  assert.equal(h.llmCalls.length, 1)
+  const prompt = h.llmCalls[0].messages[0].content[0].text
+  assert.match(prompt, /Get-Item/)
+  assert.match(prompt, /Fix the alpha parser regression/)
+  assert.equal(h.llmCalls[0].system.includes('permission safety reviewer'), true)
+
+  // The official approval events are the durable audit source for the UI.
+  h.feed('approval/asked', { id: 'approval-1', toolName: 'pwsh', callId: 'c1', reason: h.request().reason })
+  h.feed('approval/decided', { id: 'approval-1', outcome: 'allowed-once' })
+  const last = h.definition.wire.view(h.getState()).approvals.at(-1)
+  assert.equal(last.outcome, 'allowed-once')
+  assert.equal(last.auto, true)
+  assert.equal(last.mode, 'review')
+})
+
+test('auto-review redirect branch: risk/consequence feedback uses the safer alternative and does not block', async () => {
+  const h = await harness()
+  h.setConfig({ permissionMode: 'review' })
+  h.setLlmAnswer(JSON.stringify(reviewAnswer({
+    risk: 'medium', decision: 'redirect',
+    consequence: 'Would change a machine-wide service and require admin rights.',
+    outcome: 'Could unblock startup, but is not necessary.',
+    efficiency: 'Slow and risky compared with a read-only check.',
+    alternative: 'Run a read-only status check first and patch only the workspace config.',
+  })))
+  const outcome = await h.handlers['approval/request'](h.request(), async () => 'NEXT')
+  assert.equal(outcome, 'rejected')
+  assert.equal(h.blocks.length, 0)
+  const steer = h.steers.at(-1).content[0].text
+  assert.match(steer, /NOT auto-approved/)
+  assert.match(steer, /change a machine-wide service/)
+  assert.match(steer, /read-only status check/)
+})
+
+test('auto-review dead-end branch: NONE alternative blocks the goal with a user-guidance reason', async () => {
+  const h = await harness()
+  h.setConfig({ permissionMode: 'review' })
+  h.setLlmAnswer(JSON.stringify(reviewAnswer({
+    risk: 'high', decision: 'redirect',
+    consequence: 'Irreversible system-level change; no lower-privilege substitute exists.',
+    outcome: 'Not necessary for the objective.',
+    efficiency: 'High risk, no safe payoff.',
+    alternative: 'NONE — the user must decide whether elevation is acceptable.',
+  })))
+  const outcome = await h.handlers['approval/request'](h.request(), async () => 'NEXT')
+  assert.equal(outcome, 'rejected')
+  assert.equal(h.blocks.length, 1)
+  assert.equal(h.blocks[0].reason.code, 'sustain-permission-dead-end')
+  assert.match(h.steers.at(-1).content[0].text, /no usable safer method or equivalent substitute/i)
+})
+
+test('auto-review malformed / high-risk-allow response fails closed without blocking', async () => {
+  const h = await harness()
+  h.setConfig({ permissionMode: 'review' })
+  h.setLlmAnswer(JSON.stringify(reviewAnswer({ risk: 'high', decision: 'allow' })))
+  const outcome = await h.handlers['approval/request'](h.request(), async () => 'NEXT')
+  assert.equal(outcome, 'rejected')
+  assert.equal(h.blocks.length, 0)
+  assert.match(h.steers.at(-1).content[0].text, /reviewer failed/i)
+})
+
+test('permission switch: enabling from never->ask and disabling restores the recorded permission preset', async () => {
+  const h = await harness()
+  h.feed('permission/preset', { preset: 'danger-full-access' })
+  h.setConfig({ permissionMode: 'off' })
+  h.setPolicyValue('never')
+  h.setPermissionPresetState('custom')
+
+  const command = h.registrations.command
+  assert.equal(command.name, 'sustain')
+  // DSH commits command/run before invoking the handler; mirror that order.
+  h.feed('command/run', { name: 'sustain', args: 'config {"permissionMode":"review"}' })
+  const enabled = await command.handler({ agent: h.agent, rawInput: 'config {"permissionMode":"review"}' })
+  assert.equal(enabled.kind, 'success')
+  assert.equal(h.getPolicy(), 'ask')
+  assert.deepEqual(h.policySets.at(-1), 'ask')
+
+  h.setPolicyValue('ask')
+  h.setPermissionPresetState('custom')
+  h.feed('command/run', { name: 'sustain', args: 'config {"permissionMode":"off"}' })
+  const disabled = await command.handler({ agent: h.agent, rawInput: 'config {"permissionMode":"off"}' })
+  assert.equal(disabled.kind, 'success')
+  assert.equal(h.presetSets.at(-1), 'danger-full-access')
+})
+
+test('enhanced search: prompt-rewritten keywords drive the self-contained engine runner, not web_search or another tool', async () => {
+  const h = await harness()
+  h.setConfig({
+    enhancedSearch: true, searchQueries: 2, searchUseGoal: true, searchStyle: 'precise',
+    searchEngine: 'bing', searchFallback: true, searchLang: 'en', searchSafe: 'moderate',
+  })
+  h.setLlmAnswer(JSON.stringify({ queries: ['alpha parser err 123', 'alpha parser workaround'] }))
+
+  const tool = h.registrations.enhanced_search
+  assert.ok(tool)
+  const result = await tool.execute(
+    { query: 'please search for the alpha parser bug', context: 'Windows / Node 24' },
+    { agent: h.agent, signal: new AbortController().signal, callId: 'outer-1' },
+  )
+  assert.match(result, /alpha parser err 123/)
+  assert.match(result, /alpha parser workaround/)
+  assert.match(result, /self-contained multi-engine core/)
+  assert.match(result, /Search engines used: bing\./)
+  assert.match(result, /https:\/\/example\.test\/result/)
+  assert.match(result, /A real engine result/)
+
+  assert.equal(h.llmCalls.length, 1)
+  const rewrite = JSON.parse(h.llmCalls[0].messages[0].content[0].text)
+  assert.equal(rewrite.query, 'please search for the alpha parser bug')
+  assert.equal(rewrite.style, 'precise')
+  assert.equal(rewrite.maxQueries, 2)
+  assert.equal(rewrite.objective, 'Fix the alpha parser regression')
+  assert.equal(rewrite.promptMode, 'auto')
+
+  // No nested tool call at all: the query never goes through an installed
+  // web_search provider or any other tool.
+  assert.equal(h.toolExecutions.length, 0)
+  assert.deepEqual(h.searchCalls.map(call => call.query), ['alpha parser err 123', 'alpha parser workaround'])
+  for (const call of h.searchCalls) {
+    assert.equal(call.engine, 'bing')
+    assert.equal(call.fallback, true)
+    assert.equal(call.lang, 'en')
+    assert.equal(call.safeSearch, 'moderate')
+  }
+})
+
+test('enhanced search: disabled errors; LLM failure falls back to the cleaned query and the engine runner still runs', async () => {
+  const h = await harness()
+  h.setConfig({ enhancedSearch: false })
+  const tool = h.registrations.enhanced_search
+  await assert.rejects(
+    tool.execute({ query: 'alpha' }, { agent: h.agent, signal: new AbortController().signal, callId: 'x' }),
+    /Enhanced search is OFF/,
+  )
+
+  h.setConfig({ enhancedSearch: true, searchQueries: 2, searchPromptMode: 'auto' })
+  h.failLlm('no model route')
+  const result = await tool.execute(
+    { query: 'please search for alpha error' },
+    { agent: h.agent, signal: new AbortController().signal, callId: 'outer-2' },
+  )
+  assert.match(result, /fallback; no model route/)
+  assert.match(result, /alpha error/)
+  assert.equal(h.toolExecutions.length, 0)
+  assert.deepEqual(h.searchCalls.map(call => call.query), ['alpha error'])
+})
+
+test('search prompt tiers: fast uses deterministic cleanup without an LLM; deep runs rewrite plus critic', async () => {
+  const fast = await harness()
+  fast.setConfig({ enhancedSearch: true, searchPromptMode: 'fast', searchQueries: 4 })
+  let result = await fast.registrations.enhanced_search.execute(
+    { query: 'please search for alpha parser' },
+    { agent: fast.agent, signal: new AbortController().signal, callId: 'fast-1' },
+  )
+  assert.match(result, /Prompt mode: fast/)
+  assert.equal(fast.llmCalls.length, 0)
+  assert.equal(fast.searchCalls[0].query, 'alpha parser')
+
+  const deep = await harness()
+  deep.setConfig({ enhancedSearch: true, searchPromptMode: 'deep', searchQueries: 2 })
+  deep.setLlmQueue([
+    JSON.stringify({ queries: ['alpha candidate one', 'alpha candidate two'] }),
+    JSON.stringify({ queries: ['alpha critic final'] }),
+  ])
+  result = await deep.registrations.enhanced_search.execute(
+    { query: 'alpha parser bug' },
+    { agent: deep.agent, signal: new AbortController().signal, callId: 'deep-1' },
+  )
+  assert.match(result, /Prompt mode: deep/)
+  assert.equal(deep.llmCalls.length, 2)
+  assert.match(deep.llmCalls[1].system, /review candidate search-engine keywords/)
+  const criticPayload = JSON.parse(deep.llmCalls[1].messages[0].content[0].text)
+  assert.deepEqual(criticPayload.candidateQueries, ['alpha candidate one', 'alpha candidate two'])
+  assert.equal(deep.searchCalls[0].query, 'alpha critic final')
+})
+
+test('ask prompt tier: calls native ask_user_question, then feeds the answer into keyword rewriting', async () => {
+  const h = await harness()
+  h.setConfig({ enhancedSearch: true, searchPromptMode: 'ask', searchQueries: 2 })
+  h.setLlmQueue([
+    JSON.stringify({
+      needQuestion: true, header: 'Clarify search', question: 'Which Node version do you use?',
+      options: [{ label: 'Node 20' }, { label: 'Node 24' }],
+    }),
+    JSON.stringify({ queries: ['alpha parser Node 24', 'alpha regression Node 24'] }),
+  ])
+  h.setAskAnswers([{ id: 'sustain-search-clarify', selected: ['Node 24'], custom: '' }])
+
+  const result = await h.registrations.enhanced_search.execute(
+    { query: 'alpha parser bug' },
+    { agent: h.agent, signal: new AbortController().signal, callId: 'ask-1' },
+  )
+  assert.match(result, /Clarification asked: Which Node version do you use\?\nAnswer: Node 24/)
+  assert.equal(h.toolExecutions.length, 1)
+  assert.equal(h.toolExecutions[0].calls[0].name, 'ask_user_question')
+  const asked = JSON.parse(h.toolExecutions[0].calls[0].arguments)
+  assert.equal(asked.questions.length, 1)
+  assert.equal(asked.questions[0].question, 'Which Node version do you use?')
+  assert.equal(h.llmCalls.length, 2)
+  const rewrite = JSON.parse(h.llmCalls[1].messages[0].content[0].text)
+  assert.equal(rewrite.clarification.answer, 'Node 24')
+  assert.equal(h.searchCalls[0].query, 'alpha parser Node 24')
+})
+
+test('self-contained search core: quota fallback, cooldown skip, multi-engine dedupe and seenIn', async () => {
+  searchCore.resetSearchCooldowns()
+  const seen = []
+  const run = async (id, query) => {
+    seen.push(id)
+    if (id === 'bing') throw new Error('HTTP 402 quota exceeded')
+    if (id === 'exa') return { sources: [{ url: 'https://a.test/x', title: 'A', snippet: 'snippet' }], truncated: false }
+    throw new Error(`unexpected engine ${id} for ${query}`)
+  }
+  const base = { query: 'alpha', engine: 'auto', fallback: true, lang: 'en', timeoutMs: 10000, now: () => 1000, engineRunner: run }
+  const first = await searchCore.searchUsingEngines(base)
+  assert.deepEqual(seen, ['bing', 'exa'])
+  assert.equal(first.provider, 'exa')
+  assert.match(first.notes.join(' '), /bing failed \(quota\)/)
+
+  seen.length = 0
+  const second = await searchCore.searchUsingEngines(base)
+  assert.deepEqual(seen, ['exa'])
+  assert.equal(second.provider, 'exa')
+
+  searchCore.resetSearchCooldowns()
+  const multiSeen = []
+  const multi = await searchCore.searchUsingEngines({
+    query: 'alpha', engine: 'multi', fallback: false, lang: 'en', timeoutMs: 5000,
+    now: () => 2000, maxResults: 5,
+    engineRunner: async id => {
+      multiSeen.push(id)
+      if (id === 'bing') return { sources: [
+        { url: 'https://a.test/x?utm_source=bing', title: 'A', snippet: 'first' },
+        { url: 'https://b.test/only', title: 'B', snippet: 'b' },
+      ] }
+      if (id === 'exa') return { sources: [
+        { url: 'https://a.test/x', title: 'A', snippet: 'second' },
+        { url: 'https://c.test/only', title: 'C', snippet: 'c' },
+      ] }
+      return { sources: [] }
+    },
+  })
+  assert.equal(multi.provider, 'multi')
+  assert.equal(multi.sources.length, 3)
+  assert.deepEqual([...multi.sources[0].seenIn].sort(), ['bing', 'exa'])
+  assert.ok(multi.sources.some(source => source.url === 'https://c.test/only'))
+  assert.ok(multiSeen.every(id => id !== 'multi' && id !== 'auto'))
+})
+
+test('team delegation boost changes the runtime prompt and adds one Lead nudge (off removes it)', async () => {
+  const on = await harness({ preset: 'sustain-team' })
+  assert.match(on.contextProviders[0].text({ agent: on.agent }), /Delegation boost is ON/)
+  on.setConfig({ teamDelegationBoost: false })
+  assert.doesNotMatch(on.contextProviders[0].text({ agent: on.agent }), /Delegation boost is ON/)
+
+  async function nudgeWith(boost) {
+    const h = await harness({ preset: 'sustain-team' })
+    h.setConfig({ teamDelegationBoost: boost })
+    h.feed('goal/change', {
+      operation: 'create', goal: { id: 'G1', revision: 1, objective: 'ship a parallel feature', phase: 'active', maxGoalRounds: 256 },
+      roundsStarted: 0, createdAt: Date.now(), updatedAt: Date.now(),
+    })
+    h.feed('turn/start', { turn: 1 })
+    await h.handlers['agent/turn-stopping']({ agent: h.agent, turn: 1, signal: new AbortController().signal })
+    return h.steers.at(-1)?.content[0].text ?? ''
+  }
+  assert.match(await nudgeWith(true), /Delegation boost is ON/)
+  assert.doesNotMatch(await nudgeWith(false), /Delegation boost is ON/)
+})
+
+test('multi-line preset: team state, auto-enable, worker/task caps and independent-review gate', async () => {
+  const h = await harness({ preset: 'sustain-team' })
+  assert.equal(h.definition.wire.view(h.getState()).team, true)
+  assert.equal(h.isTeamEnabled(), false)
+  await h.handlers['agent/pre-step']({ agent: h.agent, turn: 1, step: 1 }, async () => undefined)
+  assert.equal(h.isTeamEnabled(), true)
+
+  h.setConfig({ depth: 0, teamRequireReview: true, teamMaxWorkers: 3, teamMaxTasks: 2 })
+  h.feed('turn/start', { turn: 1 })
+  h.feed('tool/call', {
+    turn: 1, step: 1, callId: 'plan-1', name: 'sustain_checkpoint',
+    arguments: JSON.stringify({
+      kind: 'plan', summary: 'Multi-line plan',
+      criteria: [{ id: 'A1', text: 'tests pass', check: 'npm test' }],
+    }),
+  })
+  h.feed('turn/start', { turn: 2 })
+  const round = {
+    kind: 'round', summary: 'Team delivery',
+    criteria: [{ id: 'A1', text: 'tests pass', check: 'npm test', status: 'pass', evidenceRefs: ['E1'] }],
+    evidence: [{ id: 'E1', kind: 'command', detail: 'npm test', result: 'pass' }],
+    progress: 'new', next: 'complete',
+  }
+  h.feed('tool/call', { turn: 2, step: 2, callId: 'round-1', name: 'sustain_checkpoint', arguments: JSON.stringify(round) })
+  const complete = () => h.registrations.guard({ name: 'update_goal', agent: h.agent, arguments: { action: 'complete' } })
+  assert.match(complete(), /independent-review evidence/i)
+
+  h.setTeamRunning(1)
+  assert.match(complete(), /teammate worker/i)
+  h.setTeamRunning(0)
+  h.setTeamTasks([{ id: 'T1', status: 'pending' }])
+  assert.match(complete(), /pending or in progress/i)
+  h.setTeamTasks([])
+
+  round.evidence.push({ id: 'E2', kind: 'review', detail: 'fresh verifier reran npm test', result: 'pass' })
+  h.feed('tool/call', { turn: 2, step: 3, callId: 'round-2', name: 'sustain_checkpoint', arguments: JSON.stringify(round) })
+  assert.equal(complete(), undefined)
+
+  h.setTeamRunning(3)
+  assert.match(
+    h.registrations.guard({ name: 'subagent', agent: h.agent, arguments: { description: 'new worker' } }),
+    /workers are already running/i,
+  )
+  h.setTeamTasks([{ id: 'T1', status: 'pending' }, { id: 'T2', status: 'completed' }])
+  assert.match(
+    h.registrations.guard({ name: 'team_task_create', agent: h.agent, arguments: { title: 'more work' } }),
+    /already has 2 tasks \(limit 2\)/i,
+  )
+})

@@ -1,0 +1,87 @@
+# Architecture
+
+`dsh-sustain-mode` is a DSH bundle with a small root plugin, a preset-mounted
+Host guard, and a browser UI.
+
+## Files
+
+| File | Role |
+|---|---|
+| `index.js` | Root bundle plugin. A no-op loader anchor. |
+| `cordis.patch.yml` | Inserts `sustain-bundle` and the `sustain-solo` / `sustain-team` agent presets. Each preset mounts `dsh-sustain-mode/guard` with its defaults. |
+| `sustain.js` | Host plugin. Registers the session projection, `/sustain` command, guard hooks, tools, prompt sections and runtime settings. |
+| `client.js` | Browser module. Registers the three main `conversation.view` tabs and a `sidebar.right.pane.tab`; reads the `sustain` projection. |
+| `search-core.js` | Self-contained multi-engine search orchestration. Imports only the vendored adapters below. |
+| `vendor/dsh-free-search/` | MIT-licensed engine adapters and helpers copied from dsh-free-search 1.3.3. |
+| `test/` | Offline host and release-manifest tests. |
+
+## State
+
+The `sustain` session projection is a pure fold over DSH events already present
+in the session log:
+
+- `agent-preset/selected` determines which preset (if either) is active.
+- `command/run` for `/sustain config` / `reset` / `say` stores settings and
+  user steering.
+- goal, tool-call, turn and approval events feed the checkpoint, progress,
+  budget and audit views.
+- `sustain_checkpoint` calls are recorded through normal tool-call events, not a
+  private event type.
+
+`viewOf(state)` produces the client-safe view. The current projection
+`stateVersion` is `6`; if the state shape changes, bump it so the replay cache
+is rebuilt. No process-local state is authoritative.
+
+## Guard flow
+
+The Host plugin registers a tool guard and turn-stopping handler:
+
+1. The tool guard rejects `update_goal(action="complete")` until a plan, a
+   fresh all-pass round checkpoint, enough consecutive green rounds and (for
+   team mode) no active tasks/workers and a passing review evidence exist.
+2. The turn-stopping handler checks wall-clock/round/no-progress budgets,
+   requests missing plans/checkpoints, steers on stalled work, and pauses or
+   blocks the goal before letting a round end.
+3. Every guard action is a normal DSH steer or goal transition with its own
+   source. User steering is never spoofed.
+4. The approval listener is prepended to the approval chain and re-arms the
+   approval policy before each step. `review` uses a strict JSON LLM review and
+   fails closed on malformed output or timeout.
+
+The loop is DSH scheduling across model requests. It is not provider-native
+persistent reasoning and does not claim UAC/OS privilege boundaries.
+
+## Team mode
+
+`sustain-team` is an explicit preset. On `agent/pre-step` the Host plugin calls
+`ctx.agentTeams.setEnabled(agent, true)`. DSH Agent Teams supplies the shared
+task board and subagent tools; this plugin adds:
+
+- a `teamMaxWorkers` guard for `subagent`/`subagent_fork`,
+- a `teamMaxTasks` guard for `team_task_create`,
+- completion gates for active tasks, running workers and failed review evidence,
+- optional `teamDelegationBoost` runtime guidance and a one-time turn-stopping
+  nudge when no task or worker exists yet.
+
+`write_scopes` is advisory and the working directory is shared; the Lead must
+serialize writers. There is no automatic worktree or merge isolation.
+
+## Search
+
+`enhanced_search` never calls another search plugin or `web_search`. Search
+core builds a language-aware engine chain, applies failure classes/cooldowns,
+supports sequential fallback and concurrent `multi` merging, and deduplicates
+by normalized URL with a `seenIn` list. `timeRange` is restricted to engines
+that support it. Results are returned inside an untrusted-web-content block.
+
+`searchPromptMode` chooses `fast` (rules only), `auto` (one rewrite), `deep`
+(rewrite + critic), or `ask` (clarifier + native `ask_user_question` via
+`ctx.tools.execute` before rewriting). All LLM rewriting is optional and
+fail-opens to the cleaned query while the search itself still runs.
+
+## Verification
+
+`npm test` runs offline. `npm run check` runs syntax checks. The manifest tests
+verify package metadata, the two preset blocks and their guard defaults,
+locale parity, exported resources and release files. No browser screenshot can
+substitute for manual DSH verification; use the instructions in README.md.

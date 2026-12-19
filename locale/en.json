@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Sustain mode: solo and team",
+    "description": "Turns a DSH goal into budgeted, verifiable rounds with an acceptance plan, checkpoints, progress/no-progress guards and completion gates. Choose 持续 · 单线 (sustain-solo) for sequential work, or 持续 · 多线 (sustain-team) to add a Lead, shared task board, subagents, team budgets and optional independent-review evidence. Optional and off by default: permission auto-approval (off / ask / readonly / review / all; all only answers DSH approval requests and cannot bypass Windows UAC) and enhanced_search (extra model calls rewrite or clarify keywords, then contact third-party search engines; optional API keys come from environment variables). The plugin adds tools, three views and prompt/session settings. Disabling enhanced search or permissions removes their behavior; loops run only after /goal in a Sustain preset."
+  }
+}
