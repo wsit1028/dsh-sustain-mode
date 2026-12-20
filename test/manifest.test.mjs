@@ -82,7 +82,7 @@ test('package manifest is publishable and includes every runtime/release file', 
     if (exportPath.includes('*')) continue
     assert.ok(existsSync(path.join(ROOT, exportPath.replace(/^\.\//, ''))), `missing export ${exportPath}`)
   }
-  for (const file of ['README.md', 'README.en.md', 'CHANGELOG.md', 'CONTRIBUTING.md', 'SECURITY.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'docs/ARCHITECTURE.md', 'docs/PUBLISHING.md']) {
+  for (const file of ['README.md', 'README.en.md', 'CHANGELOG.md', 'CONTRIBUTING.md', 'CODE_OF_CONDUCT.md', 'SECURITY.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'docs/ARCHITECTURE.md', 'docs/PUBLISHING.md']) {
     assert.ok(existsSync(path.join(ROOT, file)), `missing release file ${file}`)
   }
 })
@@ -141,7 +141,7 @@ test('release docs, license and vendoring notes are present and no local-only pa
 })
 
 test('relative Markdown links resolve to files shipped in the package', () => {
-  const files = ['README.md', 'README.en.md', 'CHANGELOG.md', 'CONTRIBUTING.md', 'SECURITY.md', 'THIRD_PARTY_NOTICES.md', 'docs/ARCHITECTURE.md', 'docs/PUBLISHING.md']
+  const files = ['README.md', 'README.en.md', 'CHANGELOG.md', 'CONTRIBUTING.md', 'CODE_OF_CONDUCT.md', 'SECURITY.md', 'THIRD_PARTY_NOTICES.md', 'docs/ARCHITECTURE.md', 'docs/PUBLISHING.md']
   const missing = []
   for (const file of files) {
     const text = read(file)

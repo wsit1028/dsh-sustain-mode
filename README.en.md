@@ -125,4 +125,5 @@ repository is [wsit1028/dsh-sustain-mode](https://github.com/wsit1028/dsh-sustai
 
 MIT. Search engine adapters under `vendor/dsh-free-search/` are MIT-licensed
 from dsh-free-search 1.3.3. See [LICENSE](LICENSE) and
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Participation is covered by
+the [Code of Conduct](CODE_OF_CONDUCT.md).

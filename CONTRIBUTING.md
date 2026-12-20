@@ -2,6 +2,9 @@
 
 Thanks for helping improve `dsh-sustain-mode`.
 
+By participating in this project, you agree to follow the
+[Contributor Covenant Code of Conduct](CODE_OF_CONDUCT.md).
+
 ## Development requirements
 
 - Node.js 20 or newer (the tests use `node:test` only; no install step needed).

@@ -250,4 +250,4 @@ npm test
 
 ## 许可与第三方
 
-本插件以 MIT 许可发布，见 [LICENSE](LICENSE)。`vendor/dsh-free-search/` 下的搜索适配器来自 dsh-free-search 1.3.3，继续适用其随附的 MIT 许可；来源和范围见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。安全问题请按 [SECURITY.md](SECURITY.md) 私下报告。
+本插件以 MIT 许可发布，见 [LICENSE](LICENSE)。`vendor/dsh-free-search/` 下的搜索适配器来自 dsh-free-search 1.3.3，继续适用其随附的 MIT 许可；来源和范围见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。安全问题请按 [SECURITY.md](SECURITY.md) 私下报告；参与贡献请遵循 [行为准则](CODE_OF_CONDUCT.md)。

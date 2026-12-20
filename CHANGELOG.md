@@ -3,6 +3,12 @@
 All notable changes to this project are recorded here. The project follows
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+- Added a Contributor Covenant 2.1 Code of Conduct and linked it from the
+  contribution and licensing sections of the README files.
+- Updated the GitHub Actions checkout/setup-node actions to their v7 runtimes.
+
 ## [1.0.0] - 2026-12-19
 
 First public release.
