@@ -29,8 +29,14 @@ in the session log:
   private event type.
 
 `viewOf(state)` produces the client-safe view. The current projection
-`stateVersion` is `6`; if the state shape changes, bump it so the replay cache
+`stateVersion` is `7`; if the state shape changes, bump it so the replay cache
 is rebuilt. No process-local state is authoritative.
+
+Round outcomes store evidence fingerprints (`evidenceKeys`). A checkpoint's
+effective progress is `new` only when the model declared `new` and at least one
+fingerprint is absent from earlier outcomes in the same goal window; duplicate
+evidence is recorded as `none`. This keeps the no-progress budget from depending
+on the model's self-report alone.
 
 ## Guard flow
 
@@ -39,9 +45,9 @@ The Host plugin registers a tool guard and turn-stopping handler:
 1. The tool guard rejects `update_goal(action="complete")` until a plan, a
    fresh all-pass round checkpoint, enough consecutive green rounds and (for
    team mode) no active tasks/workers and a passing review evidence exist.
-2. The turn-stopping handler checks wall-clock/round/no-progress budgets,
-   requests missing plans/checkpoints, steers on stalled work, and pauses or
-   blocks the goal before letting a round end.
+2. The turn-stopping handler checks wall-clock/round/no-progress budgets first
+   (even while team workers run), requests missing plans/checkpoints, steers on
+   stalled work, and pauses or blocks the goal before letting a round end.
 3. Every guard action is a normal DSH steer or goal transition with its own
    source. User steering is never spoofed.
 4. The approval listener is prepended to the approval chain and re-arms the

@@ -67,7 +67,7 @@ function extractObject(source, marker) {
 test('package manifest is publishable and includes every runtime/release file', () => {
   const pkg = json('package.json')
   assert.equal(pkg.name, 'dsh-sustain-mode')
-  assert.equal(pkg.version, '1.0.0')
+  assert.equal(pkg.version, '1.0.1')
   assert.equal(pkg.license, 'MIT')
   assert.notEqual(pkg.private, true)
   assert.equal(pkg.engines.node, '>=20')

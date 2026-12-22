@@ -45,6 +45,7 @@ async function harness(options = {}) {
   const llmCalls = []
   const steers = []
   const blocks = []
+  const pauses = []
   const policySets = []
   const presetSets = []
   const approvalEvents = []
@@ -117,7 +118,7 @@ async function harness(options = {}) {
         }
       },
     },
-    searchRunner: async input => {
+    [mod.SEARCH_RUNNER_TEST_HOOK]: async input => {
       searchCalls.push(input)
       if (searchError !== null) throw new Error(searchError)
       return {
@@ -132,7 +133,7 @@ async function harness(options = {}) {
       context(provider) { contextProviders.push(provider); return () => {} },
     },
     commands: { register(command) { registrations.command = command; return () => {} } },
-    agentPresets: { presetForSession: () => 'sustain-solo' },
+    agentPresets: { presetForSession: () => options.preset ?? 'sustain-solo' },
     approval: {
       config: { policy: 'ask' },
       overrideOf: () => policy,
@@ -160,7 +161,7 @@ async function harness(options = {}) {
     goals: {
       get: () => goal,
       block(_, ref, reason) { blocks.push({ ref, reason }); return { ...goal, phase: 'blocked', blockedReason: reason } },
-      pause() { return { ...goal, phase: 'paused' } },
+      pause(_, ref) { pauses.push(ref); return { ...goal, phase: 'paused' } },
     },
   }
 
@@ -169,8 +170,8 @@ async function harness(options = {}) {
   const definition = registrations.projection
   state = definition.init(session.header)
 
-  function feed(type, data) {
-    state = definition.apply(state, { type, seq: seq++, time: Date.now(), data })
+  function feed(type, data, time = Date.now()) {
+    state = definition.apply(state, { type, seq: seq++, time, data })
     return state
   }
 
@@ -191,7 +192,7 @@ async function harness(options = {}) {
   return {
     ctx, session, agent, definition, getState: () => state,
     feed, setConfig, request, handlers, registrations, toolExecutions,
-    steers, blocks, policySets, presetSets, approvalEvents,
+    steers, blocks, pauses, policySets, presetSets, approvalEvents, goal,
     getPolicy: () => policy,
     getPermissionPresetState: () => permissionPresetState,
     setPolicyValue: (value) => { policy = value },
@@ -207,6 +208,41 @@ async function harness(options = {}) {
     isTeamEnabled: () => teamEnabled,
     llmCalls, searchCalls, contextProviders,
   }
+}
+
+function startGoalWindow(h, { now = Date.now(), roundsStarted = 0 } = {}) {
+  h.feed('goal/change', {
+    operation: 'create',
+    goal: { id: 'G1', revision: 1, objective: 'Fix the alpha parser regression', phase: 'active', maxGoalRounds: 256 },
+    roundsStarted, createdAt: now, updatedAt: now,
+  }, now)
+  h.feed('turn/start', { turn: 1 }, now)
+}
+
+function recordPlan(h, turn = 1) {
+  h.feed('tool/call', {
+    turn, step: 1, callId: `plan-${turn}`, name: 'sustain_checkpoint',
+    arguments: JSON.stringify({
+      kind: 'plan', summary: 'Plan',
+      criteria: [{ id: 'A1', text: 'tests pass', check: 'npm test' }],
+    }),
+  })
+}
+
+function recordRound(h, { turn, callId = `round-${turn}`, digest = 'digest-1', declaredProgress = 'new', status = 'fail' }) {
+  h.feed('tool/call', {
+    turn, step: 2, callId, name: 'sustain_checkpoint',
+    arguments: JSON.stringify({
+      kind: 'round', summary: `Attempt at turn ${turn}`,
+      criteria: [{ id: 'A1', text: 'tests pass', check: 'npm test', status, evidenceRefs: ['E1'] }],
+      evidence: [{ id: 'E1', kind: 'command', detail: 'npm test', result: status === 'pass' ? 'pass' : 'fail', digest }],
+      progress: declaredProgress, next: 'continue',
+    }),
+  })
+}
+
+function completeAction(h) {
+  return h.registrations.guard({ name: 'update_goal', agent: h.agent, arguments: { action: 'complete' } })
 }
 
 test('config defaults, parsing, and concise/permission/search validation', () => {
@@ -629,4 +665,86 @@ test('multi-line preset: team state, auto-enable, worker/task caps and independe
     h.registrations.guard({ name: 'team_task_create', agent: h.agent, arguments: { title: 'more work' } }),
     /already has 2 tasks \(limit 2\)/i,
   )
+})
+
+test('team budgets still fire while workers are running (time and round budgets win)', async () => {
+  const roundH = await harness({ preset: 'sustain-team' })
+  roundH.setConfig({ rounds: 1, concise: true })
+  startGoalWindow(roundH)
+  roundH.goal.roundsStarted = 1
+  roundH.setTeamRunning(1)
+  await roundH.handlers['agent/turn-stopping']({
+    agent: roundH.agent, turn: 1, signal: new AbortController().signal,
+  })
+  assert.equal(roundH.pauses.length, 1)
+  assert.match(roundH.steers.at(-1).content[0].text, /round-budget/)
+
+  const timeH = await harness({ preset: 'sustain-team' })
+  timeH.setConfig({ minutes: 1, rounds: 100, concise: true })
+  startGoalWindow(timeH, { now: Date.now() - 120000 })
+  timeH.setTeamRunning(1)
+  await timeH.handlers['agent/turn-stopping']({
+    agent: timeH.agent, turn: 1, signal: new AbortController().signal,
+  })
+  assert.equal(timeH.pauses.length, 1)
+  assert.match(timeH.steers.at(-1).content[0].text, /time-budget/)
+})
+
+test('guard derives progress from new evidence instead of trusting the declared flag', async () => {
+  const h = await harness()
+  assert.equal(h.definition.stateVersion, 7)
+  h.setConfig({ depth: 1, noProgress: 2, steerPerTurn: 2 })
+  startGoalWindow(h)
+  recordPlan(h, 1)
+  h.feed('turn/start', { turn: 2 })
+  recordRound(h, { turn: 2, digest: 'd1', status: 'fail', declaredProgress: 'new' })
+  assert.equal(h.getState().checkpoint.progress, 'new')
+  assert.equal(h.definition.wire.view(h.getState()).noProgressStreak, 0)
+
+  h.feed('user/message', { source: { kind: 'goal', round: 1 } })
+  h.feed('turn/start', { turn: 3 })
+  recordRound(h, { turn: 3, digest: 'd1', status: 'fail', declaredProgress: 'new' })
+  assert.equal(h.getState().checkpoint.progress, 'none')
+  assert.equal(h.definition.wire.view(h.getState()).noProgressStreak, 1)
+
+  h.feed('user/message', { source: { kind: 'goal', round: 2 } })
+  h.feed('turn/start', { turn: 4 })
+  recordRound(h, { turn: 4, digest: 'd2', status: 'fail', declaredProgress: 'new' })
+  assert.equal(h.getState().checkpoint.progress, 'new')
+  assert.equal(h.definition.wire.view(h.getState()).noProgressStreak, 0)
+
+  h.feed('user/message', { source: { kind: 'goal', round: 3 } })
+  h.feed('turn/start', { turn: 5 })
+  recordRound(h, { turn: 5, digest: 'd2', status: 'fail', declaredProgress: 'new' })
+  h.feed('user/message', { source: { kind: 'goal', round: 4 } })
+  h.feed('turn/start', { turn: 6 })
+  recordRound(h, { turn: 6, digest: 'd2', status: 'fail', declaredProgress: 'new' })
+  assert.equal(h.definition.wire.view(h.getState()).noProgressStreak, 2)
+  await h.handlers['agent/turn-stopping']({
+    agent: h.agent, turn: 6, signal: new AbortController().signal,
+  })
+  assert.equal(h.blocks.at(-1).reason.code, 'sustain-no-progress')
+  assert.match(h.steers.at(-1).content[0].text, /blocked by the sustain guard/)
+})
+
+test('solo completion guard requires a plan, fresh all-pass evidence and the self-review depth', async () => {
+  const h = await harness()
+  h.setConfig({ depth: 2 })
+  assert.match(completeAction(h), /no acceptance plan/i)
+
+  h.feed('turn/start', { turn: 1 })
+  recordPlan(h, 1)
+  assert.match(completeAction(h), /no fresh round checkpoint/i)
+
+  h.feed('turn/start', { turn: 2 })
+  recordRound(h, { turn: 2, digest: 'd1', status: 'fail' })
+  assert.match(completeAction(h), /acceptance is not all pass/i)
+
+  recordRound(h, { turn: 2, callId: 'round-2', digest: 'd1', status: 'pass' })
+  assert.match(completeAction(h), /self-review depth is 2/i)
+
+  h.feed('user/message', { source: { kind: 'goal', round: 2 } })
+  h.feed('turn/start', { turn: 3 })
+  recordRound(h, { turn: 3, digest: 'd2', status: 'pass' })
+  assert.equal(completeAction(h), undefined)
 })

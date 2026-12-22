@@ -1,6 +1,6 @@
 # 持续模式（DSH Sustain mode）
 
-[English](README.en.md) · [更新记录](CHANGELOG.md) · [发布指南](docs/PUBLISHING.md) · [GitHub 仓库](https://github.com/wsit1028/dsh-sustain-mode) · 版本 1.0.0
+[English](README.en.md) · [更新记录](CHANGELOG.md) · [发布指南](docs/PUBLISHING.md) · [GitHub 仓库](https://github.com/wsit1028/dsh-sustain-mode) · 版本 1.0.1
 
 给 DSH 当前会话加一个**有预算、有验收门禁的 goal 循环**：每一轮都会重新请求模型并审阅上一轮结果，直到验收真正通过。提供两个 preset：**持续 · 单线（Solo）**用于顺序任务，**持续 · 多线（Team）**用 DSH Agent Teams 和 Super Agent 式协调做并行分工。还可选开启**危险权限自动放行**和**增强搜索**；这两个功能默认都是关闭的。
 
@@ -11,7 +11,7 @@
 发布到 npm 后可以这样安装：
 
 ```powershell
-dsh plugin add dsh-sustain-mode@1.0.0
+dsh plugin add dsh-sustain-mode@1.0.1
 ```
 
 发布前也可以从 [GitHub 源码](https://github.com/wsit1028/dsh-sustain-mode) 安装，或在 **插件 → 添加插件** 中选择本地目录，参见 [docs/PUBLISHING.md](docs/PUBLISHING.md)。安装后若遇到旧会话缓存，完全重启一次 DSH。
@@ -31,7 +31,7 @@ dsh plugin add dsh-sustain-mode@1.0.0
 | 时限（分钟） | 1–1440，默认 60 | 从 goal 窗口开始计墙钟；到下一个 `agent/turn-stopping` 边界时守卫暂停 goal。已在进行的工具调用可能越界后才停。 |
 | 持续深度 | 0–4，默认 2 | 验收全部通过后，还需连续多少个全通过 round checkpoint 才允许 `update_goal complete`。0 关闭额外自检，1–4 逐级加严。在每次 complete guard 和 checkpoint 回执里立即体现。 |
 | 每窗口自动轮数 | 1–100，默认 12 | 限制 `goal-round-driver` 的自动 round 数；到达后守卫暂停。下一轮边界生效。 |
-| 连续无进展上限 | 1–10，默认 3 | 连续多少轮 `progress=none` 后阻塞 goal。下一次 turn-stopping 判定生效。 |
+| 连续无进展上限 | 1–10，默认 3 | 连续多少轮没有**新的证据指纹**后阻塞 goal。模型声明 `progress=new` 只有在至少有一条新的 evidence digest（或 kind/result/detail）时才计入；守卫不采信单独的自报值。下一次 turn-stopping 判定生效。 |
 | 每回合纠偏上限 | 0–4，默认 2 | 守卫在同一回合内最多插入多少次 `sustain-guard` steer（补计划、补 checkpoint、换方法、继续自检）。下一回合生效。 |
 | 简约高效 | `true`（默认）/ `false` | 开启后守卫提示与 checkpoint 回执更短；「循环」页隐藏“最近轮次/纠偏”次要统计；参数页把次要项收进「高级参数」。下一回合/下一次提示词组装生效。 |
 | 权限模式 `permissionMode` | `off`（默认）/ `ask` / `readonly` / `review` / `all` | 见下一节。应用时立即将本会话审批策略切到 `ask`（`off` 则恢复记录的权限预设）；实际放行发生在之后的每个权限请求上。 |
@@ -202,7 +202,7 @@ DSH 的普通权限流程由 `approval` 策略控制。`never` 会在到达任�
 ## 模型侧协议
 
 - 先调用 `sustain_checkpoint(kind="plan")`：1–5 条验收标准（`id` / `text` / `check`）。
-- 每个回合结束前调用 `sustain_checkpoint(kind="round")`：给出验收状态、`evidenceRefs`、`evidence`、`progress`（`new` 或 `none`）、`next`。
+- 每个回合结束前调用 `sustain_checkpoint(kind="round")`：给出验收状态、`evidenceRefs`、`evidence`、`progress`（`new` 或 `none`）、`next`。守卫会把 `progress=new` 重算为「模型声明 new 且本窗口出现新的 evidence 指纹」，重复的旧证据记为 `none`。
 - `pass` 必须有指向非空 evidence 的引用；`allPass` 要求所有标准 pass 且都有 evidence。
 - 验收通过后，还需满足“连续全通过 round 数 ≥ 持续深度”，才能 `update_goal(action="complete")`。守卫用 `ctx.tools.guard` 拦截不合规的 complete。
 - 预算/计划/检查点耗尽时，守卫先 `pause` 或 `block` goal，再让模型写一份未完成报告。取消/暂停之后不会自动重启；用户需要 `/goal resume`。
@@ -245,7 +245,7 @@ npm test
 - 权限自动放行不修改系统安全边界；OS 级 UAC、DPAPI、内核保护等由操作系统决定。
 - 默认 preset 是单线；多线必须显式选择。多线成员共享工作区，`write_scopes` 仅是提示，没有自动 worktree、文件锁或合并隔离。
 - 本插件没有实现 OpenAI 的 hosted persistent reasoning；`持续 24h` 档位只是 24 小时的 DSH 轮次循环窗口。
-- 参数变更依赖会话日志：若手动删改 `command/run` 记录，配置也会随之改变（投影是纯函数）；`stateVersion=6` 的投影缓存可由插件重建。
+- 参数变更依赖会话日志：若手动删改 `command/run` 记录，配置也会随之改变（投影是纯函数）；`stateVersion=7` 的投影缓存可由插件重建。
 - 搜索核心只内嵌 11 个常用引擎，不是 dsh-free-search 的全部 36 个引擎/扩展安装/设置页/学术与平台工具。无 API key 时部分引擎不可用或被限流，会自动回退；可用环境变量提供可选 key。内容爬取和网页提取不在此工具内，仍由现有 `web_fetch` 等工具负责。
 
 ## 许可与第三方

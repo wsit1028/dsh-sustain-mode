@@ -17,13 +17,18 @@ export const inject = [
 const PRESET_ID = 'sustain-solo'
 const TEAM_PRESET_ID = 'sustain-team'
 const SUSTAIN_PRESET_IDS = [PRESET_ID, TEAM_PRESET_ID]
+// Tests use this symbol to replace the network search runner. Using a symbol
+// keeps the hook out of the ordinary Cordis service namespace.
+const SEARCH_RUNNER_TEST_HOOK = Symbol.for('dsh-sustain-mode.test.searchRunner')
 // v2 derives the active preset from `agent-preset/selected` (the header only
 // records creation). v3 added permission-mode audit, tracked permission preset
 // and recent tool arguments for the safety reviewer. v4 adds the self-contained
 // multi-engine search settings and prompt-tier configuration. v5 adds the
 // multi-line team variant, team task/worker budgets and review gate. v6 adds
 // the delegation-boost setting that steers the Lead toward using subagents.
-const STATE_VERSION = 6
+// v7 derives no-progress from new evidence fingerprints instead of trusting
+// the model's progress field.
+const STATE_VERSION = 7
 const MAX_OUTCOMES = 48
 
 const LIMITS = {
@@ -194,7 +199,7 @@ export {
   normalizeCheckpoint, parseSustainInput, resolveDefaults,
   parseReviewerAnswer, parseSearchQueryPlan, fallbackSearchQueries,
   parseClarificationAnswer, PERMISSION_MODES, SEARCH_STYLES, SEARCH_ENGINES,
-  SEARCH_SAFETY, SEARCH_LANGS, SEARCH_PROMPT_MODES,
+  SEARCH_SAFETY, SEARCH_LANGS, SEARCH_PROMPT_MODES, SEARCH_RUNNER_TEST_HOOK,
 }
 
 function clip(value, limit) {
@@ -422,6 +427,22 @@ function normalizeEvidence(raw) {
     out.push({ id, kind, detail, result, ...(digest ? { digest } : {}) })
   }
   return out
+}
+
+function evidenceFingerprint(entry) {
+  const digest = typeof entry.digest === 'string' ? entry.digest.trim() : ''
+  if (digest !== '') return `${entry.kind}:${entry.result}:digest:${digest}`
+  return `${entry.kind}:${entry.result}:detail:${String(entry.detail || '').replace(/\s+/g, ' ').trim()}`
+}
+
+// A round only counts as progress when the model both claims progress and at
+// least one evidence fingerprint is new for the current goal window. A digest
+// is preferred; otherwise the normalized kind/result/detail is used.
+function deriveProgress(checkpoint, priorOutcomes) {
+  if (!checkpoint || checkpoint.kind !== 'round') return checkpoint ? checkpoint.progress : 'none'
+  const seen = new Set((priorOutcomes ?? []).flatMap(item => item.evidenceKeys ?? []))
+  const evidenceKeys = [...new Set((checkpoint.evidence ?? []).map(evidenceFingerprint))]
+  return checkpoint.progress === 'new' && evidenceKeys.some(key => !seen.has(key)) ? 'new' : 'none'
 }
 
 function normalizeCheckpoint(raw) {
@@ -725,8 +746,15 @@ export async function apply(ctx, config = {}) {
         }
         const checkpoint = normalizeCheckpoint(args)
         if (checkpoint === null) return withCall
+        const effectiveProgress = checkpoint.kind === 'round'
+          ? deriveProgress(checkpoint, withCall.outcomes)
+          : checkpoint.progress
+        const evidenceKeys = checkpoint.kind === 'round'
+          ? [...new Set((checkpoint.evidence ?? []).map(evidenceFingerprint))]
+          : []
         const recorded = {
           ...checkpoint,
+          progress: effectiveProgress,
           seq: event.seq,
           at: event.time,
           turn: event.data.turn,
@@ -745,7 +773,8 @@ export async function apply(ctx, config = {}) {
         const outcome = {
           round: withCall.currentRound,
           allPass: checkpoint.allPass,
-          progress: checkpoint.progress,
+          progress: effectiveProgress,
+          evidenceKeys,
         }
         const outcomes = sortedOutcomes([
           ...withCall.outcomes.filter(item => item.round !== withCall.currentRound),
@@ -1163,9 +1192,6 @@ export async function apply(ctx, config = {}) {
       const cfg = state.config
       if (!state.supported || !state.window || state.window.goalId !== goal.id) return null
       const boostTeam = state.team === true && cfg.teamDelegationBoost !== false
-      // Let the host's goal-round driver wait for the team instead of nudging
-      // the Lead while independent workers are still running.
-      if (state.team && runningWorkersOf(agent) > 0) return null
 
       const now = Date.now()
       const used = Math.max(0, goal.roundsStarted - state.window.baselineRounds)
@@ -1180,6 +1206,9 @@ export async function apply(ctx, config = {}) {
         stopAndWrapUp(agent, goal, state, 'round-budget')
         return null
       }
+      // Budgets win even while workers are still running: the driver can wait
+      // for the team, but it must not extend the goal window indefinitely.
+      if (state.team && runningWorkersOf(agent) > 0) return null
 
       if (!state.plan) {
         if (state.steersThisTurn < cfg.steerPerTurn) {
@@ -1344,6 +1373,7 @@ export async function apply(ctx, config = {}) {
     'kind="plan" establishes the acceptance contract (1–5 criteria with id, text and check).',
     'kind="round" records one attempt: summary, criteria statuses, evidence, progress, next.',
     'A "pass" criterion needs evidenceRefs pointing to evidence entries; evidence should be real command results, files, artifacts or review observations.',
+    'progress="new" only counts when at least one evidence digest (or normalized kind/result/detail) has not appeared earlier in this goal window; repeated evidence is recorded as none.',
     'Do not record completion until all criteria pass with evidence and the guard depth is reached.',
   ].join(' ')
 
@@ -1414,11 +1444,19 @@ export async function apply(ctx, config = {}) {
         ? Math.max(0, goal.roundsStarted - state.window.baselineRounds)
         : 0
       const elapsedMinutes = state.window ? Math.max(0, Math.floor((Date.now() - state.window.startedAt) / 60000)) : 0
+      const recentCall = (state.recentCalls ?? []).find(call => call.callId === exec.callId)
+      const recordedNow = checkpoint.kind === 'round' && recentCall
+        && state.checkpoint && state.checkpoint.seq === recentCall.seq
+      const effectiveProgress = checkpoint.kind !== 'round'
+        ? checkpoint.progress
+        : recordedNow
+          ? state.checkpoint.progress
+          : deriveProgress(checkpoint, state.outcomes)
       const base = {
         recorded: true,
         kind: checkpoint.kind,
         allPass: checkpoint.allPass,
-        progress: checkpoint.progress,
+        progress: effectiveProgress,
         concise: state.config.concise === true,
         permissionMode: state.config.permissionMode,
         enhancedSearch: state.config.enhancedSearch === true,
@@ -1442,7 +1480,7 @@ export async function apply(ctx, config = {}) {
         if (checkpoint.allPass) {
           return { ...base, message: `Recorded. All pass; do ${state.config.depth - view.greenStreak} more self-review pass(es) and checkpoint again.` }
         }
-        return { ...base, message: checkpoint.progress === 'none'
+        return { ...base, message: effectiveProgress === 'none'
           ? 'Recorded. progress=none: change approach, then checkpoint again.'
           : 'Recorded. Fix the failing criteria, then checkpoint again.' }
       }
@@ -1583,7 +1621,8 @@ export async function apply(ctx, config = {}) {
           break
         }
         try {
-          const searchRunner = typeof ctx.searchRunner === 'function' ? ctx.searchRunner : searchUsingEngines
+          const testRunner = ctx[SEARCH_RUNNER_TEST_HOOK]
+          const searchRunner = typeof testRunner === 'function' ? testRunner : searchUsingEngines
           const result = await searchRunner({
             query: queries[index],
             engine,

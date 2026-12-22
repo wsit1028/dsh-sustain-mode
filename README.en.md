@@ -21,7 +21,7 @@ vendored with their MIT license.
 Once the package is published to npm:
 
 ```powershell
-dsh plugin add dsh-sustain-mode@1.0.0
+dsh plugin add dsh-sustain-mode@1.0.1
 ```
 
 Before publishing, install from GitHub source or add a local checkout through
@@ -49,7 +49,9 @@ active `/goal` in that preset.
 
 - **Solo loop** — acceptance plan, round checkpoints, evidence references,
   consecutive all-pass depth, wall-clock and round budgets, no-progress
-  blocking, guard steering, and guarded `update_goal complete`.
+  blocking, guard steering, and guarded `update_goal complete`. A round counts
+  as new progress only when the model declares progress **and** the goal window
+  contains a new evidence fingerprint (digest or normalized kind/result/detail).
 - **Team loop** — uses DSH Agent Teams: a Lead keeps the goal and acceptance
   contract; subagent workers share a task board; `teamMaxWorkers` and
   `teamMaxTasks` are guarded; completion requires no pending/in-progress task,

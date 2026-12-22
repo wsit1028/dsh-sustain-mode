@@ -3,11 +3,27 @@
 All notable changes to this project are recorded here. The project follows
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.0.1] - 2026-12-22
 
+### Fixed
+
+- Team turn-stopping now checks wall-clock and round budgets before letting the
+  goal-round driver wait for running workers.
+- A round's `progress=new` now requires at least one new evidence fingerprint
+  (digest, or normalized kind/result/detail) in the goal window. The model's
+  declared flag alone no longer counts; no-progress blocking uses the derived
+  value. Projection state version is now 7.
+- The test-only search runner hook is now a Symbol instead of an ordinary
+  `ctx.searchRunner` property.
+
+### Changed
+
+- Removed the unused DockControl UI component.
 - Added a Contributor Covenant 2.1 Code of Conduct and linked it from the
-  contribution and licensing sections of the README files.
-- Updated the GitHub Actions checkout/setup-node actions to their v7 runtimes.
+  README files and CONTRIBUTING.
+- Updated GitHub Actions checkout/setup-node to their v7 runtimes.
+- Added regression tests for team budgets, evidence-derived progress and
+  no-progress blocking, and the solo completion gates.
 
 ## [1.0.0] - 2026-12-19
 

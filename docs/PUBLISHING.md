@@ -1,20 +1,16 @@
-# Publishing 1.0.0
+# Publishing releases
 
-This package is prepared for GitHub and the
+The GitHub repository is https://github.com/wsit1028/dsh-sustain-mode and the
+npm package `dsh-sustain-mode` is published (first release: 1.0.0). This
+checklist is updated for the 1.0.1 release and for later versions.
+The package is prepared for GitHub and the
 [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin)
-ecosystem. The repository is https://github.com/wsit1028/dsh-sustain-mode.
-The package name `dsh-sustain-mode` was unclaimed on npm when this release was
-prepared (quick check: `https://registry.npmjs.org/dsh-sustain-mode` returned
-404). Confirm again immediately before publishing.
+ecosystem.
 
-## 1. Create the GitHub repository
+## 1. Prepare the repository
 
-Create a public repository named `dsh-sustain-mode`, put this directory at its
-root, and push it. Add the repository topic `dsh-plugin`. The awesome list
-requires at least one public day of repository age before accepting a
-submission.
-
-Then fill the repository metadata in `package.json` (replace `wsit1028`):
+The public repository already exists with topic `dsh-plugin`. Keep the
+repository metadata in `package.json` pointing at it:
 
 ```powershell
 npm pkg set "repository.type=git" "repository.url=https://github.com/wsit1028/dsh-sustain-mode.git"
@@ -44,12 +40,12 @@ npm publish --access public
 ```
 
 This works without a build script. After publishing, confirm the registry
-shows `dist-tags.latest = 1.0.0` **and** a downloadable `dist.tarball`. New
+shows `dist-tags.latest = 1.0.1` **and** a downloadable `dist.tarball`. New
 package names can take several minutes to become installable, and pnpm may
 deliberately prefer a release that is at least 24 hours old. To try this exact
-version immediately, install `dsh-sustain-mode@1.0.0` explicitly.
+version immediately, install `dsh-sustain-mode@1.0.1` explicitly.
 
-For a GitHub Release, tag `v1.0.0` and attach the tarball from `npm pack`.
+For a GitHub Release, tag `v1.0.1` and attach the tarball from `npm pack`.
 If you advertise a tarball via an awesome-list entry, use a stable asset name
 such as `dsh-sustain-mode.tgz` (a `latest/download/` URL resolves the tag but
 uses the asset name literally), or pin the tag and keep the version in the
@@ -58,7 +54,7 @@ asset name.
 Example Release install command (choose the channel you actually published):
 
 ```powershell
-dsh plugin add dsh-sustain-mode@1.0.0
+dsh plugin add dsh-sustain-mode@1.0.1
 # or a source install from GitHub
 dsh plugin add https://github.com/wsit1028/dsh-sustain-mode
 ```
