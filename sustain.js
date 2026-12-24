@@ -7,6 +7,7 @@
  * registers one client-visible projection, gives the model a checkpoint tool,
  * and guards the existing goal-round-driver at `agent/turn-stopping`.
  */
+import { createHash } from 'node:crypto'
 import { searchUsingEngines } from './search-core.js'
 
 export const name = 'sustain-guard'
@@ -28,8 +29,9 @@ const SEARCH_RUNNER_TEST_HOOK = Symbol.for('dsh-sustain-mode.test.searchRunner')
 // the delegation-boost setting that steers the Lead toward using subagents.
 // v7 derives no-progress from new evidence fingerprints instead of trusting
 // the model's progress field. v8 records reviewer provenance (the verified
-// child session, provider and independence checks) on review evidence.
-const STATE_VERSION = 8
+// child session, provider and independence checks) on review evidence. v9
+// adds the optional guard-run acceptance-command evidence.
+const STATE_VERSION = 9
 const MAX_OUTCOMES = 48
 
 const LIMITS = {
@@ -68,6 +70,7 @@ const DIFFICULTY_PRESETS = {
   teamMaxTasks: 24,
   teamRequireReview: true,
   teamDelegationBoost: true,
+  guardVerifyCommands: false,
 }
 
 const KEYS = Object.keys(LIMITS)
@@ -76,6 +79,7 @@ const CONFIG_KEYS = [
   'searchEngine', 'searchFallback', 'searchSafe', 'searchLang', 'searchPromptMode',
   'teamRequireReview',
   'teamDelegationBoost',
+  'guardVerifyCommands',
 ]
 
 const PERMISSION_MODES = ['off', 'ask', 'readonly', 'review', 'all']
@@ -191,6 +195,9 @@ function resolveDefaults(config) {
   out.teamDelegationBoost = typeof source.teamDelegationBoost === 'boolean'
     ? source.teamDelegationBoost
     : DIFFICULTY_PRESETS.teamDelegationBoost
+  out.guardVerifyCommands = typeof source.guardVerifyCommands === 'boolean'
+    ? source.guardVerifyCommands
+    : DIFFICULTY_PRESETS.guardVerifyCommands
   return out
 }
 
@@ -214,7 +221,8 @@ function parsePatch(value) {
   const patch = {}
   for (const key of Object.keys(value)) {
     if (key === 'concise' || key === 'enhancedSearch' || key === 'searchUseGoal'
-      || key === 'searchFallback' || key === 'teamRequireReview' || key === 'teamDelegationBoost') {
+      || key === 'searchFallback' || key === 'teamRequireReview' || key === 'teamDelegationBoost'
+      || key === 'guardVerifyCommands') {
       if (typeof value[key] !== 'boolean') return null
       patch[key] = value[key]
       continue
@@ -453,6 +461,26 @@ function normalizeReviewProvenance(raw) {
   }
 }
 
+function normalizeGuardEvidence(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const criterionId = clip(raw.criterionId, 40).trim()
+  if (criterionId === '') return null
+  const passed = raw.passed === true && raw.result === 'pass'
+  const digest = clip(raw.outputDigest, 64).trim()
+  return {
+    criterionId,
+    check: clip(raw.check, 500).trim(),
+    shell: clip(raw.shell, 40).trim(),
+    exitCode: Number.isInteger(raw.exitCode) ? raw.exitCode : null,
+    timedOut: raw.timedOut === true,
+    sandboxDenied: raw.sandboxDenied === true,
+    result: passed ? 'pass' : 'fail',
+    passed,
+    ...(digest ? { outputDigest: digest } : {}),
+    detail: clip(raw.detail, 900).trim(),
+  }
+}
+
 function evidenceFingerprint(entry) {
   const digest = typeof entry.digest === 'string' ? entry.digest.trim() : ''
   if (digest !== '') return `${entry.kind}:${entry.result}:digest:${digest}`
@@ -544,6 +572,8 @@ function slimCheckpoint(checkpoint) {
     evidenceCount: checkpoint.evidence.length,
     reviewTotal: reviews.length,
     reviewVerified: reviews.filter(item => item.provenance?.verified === true).length,
+    guardCheckTotal: (checkpoint.guardEvidence ?? []).length,
+    guardCheckPassed: (checkpoint.guardEvidence ?? []).filter(item => item && item.passed === true).length,
   }
 }
 
@@ -863,23 +893,34 @@ export async function apply(ctx, config = {}) {
         const callId = clip(message.toolCallId ?? message.source?.callId ?? '', 120)
         const checkpoint = state.checkpoint
         if (checkpoint === null || callId === '' || checkpoint.callId !== callId) return state
-        if (!Array.isArray(checkpoint.evidence) || !checkpoint.evidence.some(item => item.kind === 'review')) return state
+        const hasReview = Array.isArray(checkpoint.evidence) && checkpoint.evidence.some(item => item.kind === 'review')
+        const hasGuardArray = Array.isArray(meta.guardEvidence)
+        if (!hasReview && !hasGuardArray) return state
         const provenance = Array.isArray(meta.reviewerProvenance)
           ? meta.reviewerProvenance.map(normalizeReviewProvenance).filter(Boolean)
           : []
-        const evidence = checkpoint.evidence.map(item => {
-          if (item.kind !== 'review') return item
-          const found = provenance.find(candidate => candidate.evidenceId === item.id)
-          return {
-            ...item,
-            provenance: found ?? {
-              evidenceId: item.id, reviewer: item.reviewer ?? '', sessionId: '', name: '', provider: '',
-              fresh: false, independent: false, verified: false,
-              reason: 'review provenance was not recorded by the checkpoint result',
-            },
-          }
-        })
-        const updatedCheckpoint = { ...checkpoint, evidence }
+        const evidence = hasReview
+          ? checkpoint.evidence.map(item => {
+            if (item.kind !== 'review') return item
+            const found = provenance.find(candidate => candidate.evidenceId === item.id)
+            return {
+              ...item,
+              provenance: found ?? {
+                evidenceId: item.id, reviewer: item.reviewer ?? '', sessionId: '', name: '', provider: '',
+                fresh: false, independent: false, verified: false,
+                reason: 'review provenance was not recorded by the checkpoint result',
+              },
+            }
+          })
+          : checkpoint.evidence
+        const guardEvidence = hasGuardArray
+          ? meta.guardEvidence.map(normalizeGuardEvidence).filter(Boolean).slice(0, 5)
+          : checkpoint.guardEvidence
+        const updatedCheckpoint = {
+          ...checkpoint,
+          ...(hasReview ? { evidence } : {}),
+          ...(hasGuardArray ? { guardEvidence } : {}),
+        }
         const history = Array.isArray(state.history) ? [...state.history] : []
         if (history.length > 0 && history[history.length - 1].seq === checkpoint.seq) {
           history[history.length - 1] = slimCheckpoint(updatedCheckpoint)
@@ -990,6 +1031,36 @@ export async function apply(ctx, config = {}) {
 
   function teamActiveTasksOf(agent) {
     return teamTasksOf(agent).filter(task => task && (task.status === 'pending' || task.status === 'in_progress'))
+  }
+
+  async function staleOwnedTasksOf(agent) {
+    const owned = teamActiveTasksOf(agent).filter(task => typeof task.ownerId === 'string' && task.ownerId !== '')
+    if (owned.length === 0) return []
+    let rootId = agent?.session?.id ?? agent?.id ?? ''
+    try {
+      const root = ctx.subagents && typeof ctx.subagents.rootOf === 'function' ? ctx.subagents.rootOf(agent) : null
+      rootId = root?.session?.id ?? root?.id ?? rootId
+    } catch {}
+    let descendants = []
+    try {
+      if (!ctx.subagents || typeof ctx.subagents.listDescendants !== 'function') return []
+      descendants = await ctx.subagents.listDescendants(rootId)
+    } catch {
+      // Without a readable subagent tree we cannot tell a lost owner from a
+      // live one. Do not invent a reaper warning.
+      return []
+    }
+    const reachable = new Set([String(rootId), String(agent?.session?.id ?? agent?.id ?? '')])
+    for (const row of descendants ?? []) {
+      if (row && row.kind === 'child') reachable.add(String(row.id))
+    }
+    try {
+      for (const live of (ctx.agents?.list?.() ?? [])) {
+        const id = live?.session?.id ?? live?.id
+        if (id) reachable.add(String(id))
+      }
+    } catch {}
+    return owned.filter(task => !reachable.has(String(task.ownerId)))
   }
 
   function runningWorkersOf(agent) {
@@ -1113,6 +1184,106 @@ export async function apply(ctx, config = {}) {
       })
     }
     return out.slice(0, 16)
+  }
+
+  const GUARD_CHECK_MAX = 5
+  const GUARD_CHECK_TIMEOUT_MS = 30000
+  const GUARD_CHECK_TOTAL_MS = 60000
+
+  async function runGuardChecks(agent, state, checkpoint, signal) {
+    if (state.config.guardVerifyCommands !== true || !state.plan) return []
+    const roundById = new Map((checkpoint.criteria ?? []).map(item => [item.id, item]))
+    const targets = (state.plan.criteria ?? [])
+      .filter(criterion => criterion
+        && criterion.check
+        && criterion.check.trim() !== ''
+        && roundById.get(criterion.id)?.status === 'pass')
+      .slice(0, GUARD_CHECK_MAX)
+    if (targets.length === 0) return []
+    const shell = process.platform === 'win32' ? 'pwsh' : 'bash'
+    const deadline = Date.now() + GUARD_CHECK_TOTAL_MS
+    const out = []
+    for (let index = 0; index < targets.length; index += 1) {
+      const criterion = targets[index]
+      const command = criterion.check.trim()
+      const timeoutMs = Math.min(GUARD_CHECK_TIMEOUT_MS, deadline - Date.now())
+      const base = {
+        criterionId: criterion.id,
+        check: clip(command, 500),
+        shell,
+        exitCode: null,
+        timedOut: false,
+        sandboxDenied: false,
+        passed: false,
+        result: 'fail',
+      }
+      if (timeoutMs < 1000) {
+        out.push({ ...base, timedOut: true, detail: 'guard verification skipped: 60s total command budget exhausted' })
+        continue
+      }
+      const callId = `sustain-guard-check-${String(agent.session?.id ?? agent.id)}-${criterion.id}-${index + 1}-${Date.now()}`
+      try {
+        const batch = await ctx.tools.execute({
+          calls: [{
+            type: 'tool-call', id: callId, name: shell,
+            arguments: JSON.stringify({ description: `Guard verify ${criterion.id}`, command, timeoutMs }),
+          }],
+          signal,
+          agent,
+        })
+        const result = batch && batch.results && batch.results[0] && batch.results[0].result
+        if (!result) throw new Error(`${shell} produced no result`)
+        if (result.isError) {
+          const failure = result.error
+          const message = failure && typeof failure.message === 'string'
+            ? failure.message
+            : failure && failure.reason ? String(failure.reason) : 'tool call failed'
+          throw new Error(message)
+        }
+        const value = result.value
+        if (!value || value.kind !== 'foreground') throw new Error(`${shell} returned no foreground result`)
+        const exitCode = typeof value.exitCode === 'number' ? value.exitCode : null
+        const timedOut = value.timedOut === true || value.aborted === true
+        const sandboxDenied = !!(value.sandbox && value.sandbox.denied === true)
+        const stdout = value.stdout && typeof value.stdout.text === 'string' ? value.stdout.text : ''
+        const stderr = value.stderr && typeof value.stderr.text === 'string' ? value.stderr.text : ''
+        const outputDigest = createHash('sha256')
+          .update(`${exitCode === null ? '' : exitCode}\n${stdout}\n${stderr}`)
+          .digest('hex')
+          .slice(0, 32)
+        const passed = exitCode === 0 && !timedOut && !sandboxDenied
+        out.push({
+          ...base,
+          exitCode,
+          timedOut,
+          sandboxDenied,
+          passed,
+          result: passed ? 'pass' : 'fail',
+          outputDigest,
+          detail: clip(`guard re-ran ${shell}: ${command} — exit ${exitCode === null ? 'unknown' : exitCode}${timedOut ? ', timed out' : ''}${sandboxDenied ? ', sandbox denied' : ''}; output sha256 ${outputDigest}`, 900),
+        })
+      } catch (error) {
+        if (signal?.aborted) throw error
+        out.push({ ...base, detail: clip(`guard verification could not run: ${error instanceof Error ? error.message : String(error)}`, 900) })
+      }
+    }
+    return out
+  }
+
+  function guardCommandFailures(state, checkpoint) {
+    if (state.config.guardVerifyCommands !== true || !state.plan) return []
+    const roundById = new Map((checkpoint.criteria ?? []).map(item => [item.id, item]))
+    const guardById = new Map((checkpoint.guardEvidence ?? []).map(item => [item.criterionId, item]))
+    const failed = []
+    for (const criterion of state.plan.criteria ?? []) {
+      if (!criterion || !criterion.check || criterion.check.trim() === '') continue
+      if (roundById.get(criterion.id)?.status !== 'pass') continue
+      const guard = guardById.get(criterion.id)
+      if (!guard || guard.passed !== true || guard.result !== 'pass') {
+        failed.push(`${criterion.id}: ${guard ? guard.detail || 'guard check did not pass' : 'guard verification evidence is missing'}`)
+      }
+    }
+    return failed
   }
 
   function hasPassingReview(checkpoint) {
@@ -1459,6 +1630,15 @@ export async function apply(ctx, config = {}) {
         return null
       }
 
+      if (state.team && state.steersThisTurn < cfg.steerPerTurn) {
+        const stale = await staleOwnedTasksOf(agent)
+        if (stale.length > 0) {
+          const sample = stale.slice(0, 5).map(task => `${task.id}(${task.ownerName || task.ownerId})`).join(', ')
+          nudge(agent, state, goal, `Team task owner check: active task(s) ${sample} reference an owner that is not reachable in the current session or subagent tree. Reassign them with team_task_update(action="reassign", owner=<live agent session id>) using the latest expected revision, or release/delete obsolete tasks. Do not claim completion while active tasks remain.`)
+          return null
+        }
+      }
+
       if (checkpoint.allPass && view.greenStreak >= cfg.depth) {
         // The model may not have called update_goal complete yet. Let the
         // normal goal round / model tool call finish the job.
@@ -1569,6 +1749,10 @@ export async function apply(ctx, config = {}) {
       if (view.greenStreak < state.config.depth) {
         return `Sustain guard: all criteria pass, but self-review depth is ${state.config.depth}; the current consecutive all-pass checkpoint streak is ${view.greenStreak}. Do ${state.config.depth - view.greenStreak} more self-review pass(es), record each with sustain_checkpoint(kind="round"), and retry update_goal complete only after the streak reaches the depth.`
       }
+      const guardFailed = guardCommandFailures(state, checkpoint)
+      if (guardFailed.length > 0) {
+        return `Sustain guard: guard-run command verification did not pass for every check-backed criterion (${guardFailed.slice(0, 4).join('; ')}). Fix the failing checks and record a fresh round checkpoint so the guard can rerun them, or turn off guardVerifyCommands deliberately before completing.`
+      }
       if (state.team) {
         const active = teamActiveTasksOf(agent)
         if (active.length > 0) {
@@ -1598,6 +1782,7 @@ export async function apply(ctx, config = {}) {
     'A "pass" criterion needs evidenceRefs pointing to evidence entries; evidence should be real command results, files, artifacts or review observations.',
     'progress="new" only counts when at least one evidence digest (or normalized kind/result/detail) has not appeared earlier in this goal window; repeated evidence is recorded as none.',
     'For kind="review" evidence, set reviewer to the full subagent name returned by the subagent tool (for example reviewer or reviewer/checker). Team completion accepts only a passing review whose reviewer is a descendant with a fresh-context provider and no write-scoped team task; missing or unverifiable reviewer names fail the review gate.',
+    'When guardVerifyCommands is on, the plan check of every passed criterion is treated as an executable shell command and is re-run by the guard through the session shell tool; execution/exit/output digest become separate guard evidence and completion requires all such checks to pass.',
     'Do not record completion until all criteria pass with evidence and the guard depth is reached.',
   ].join(' ')
 
@@ -1620,7 +1805,7 @@ export async function apply(ctx, config = {}) {
             properties: {
               id: { type: 'string' },
               text: { type: 'string' },
-              check: { type: 'string' },
+              check: { type: 'string', description: 'Acceptance check text; with guardVerifyCommands enabled this must be an executable shell command for any criterion reported as pass.' },
               status: { type: 'string', enum: ['pass', 'fail', 'unknown'] },
               evidenceRefs: { type: 'array', items: { type: 'string' } },
             },
@@ -1656,6 +1841,9 @@ export async function apply(ctx, config = {}) {
         kind: 'sustain-checkpoint',
         reviewerProvenance: Array.isArray(value?.reviewerProvenance)
           ? value.reviewerProvenance.map(normalizeReviewProvenance).filter(Boolean)
+          : [],
+        guardEvidence: Array.isArray(value?.guardEvidence)
+          ? value.guardEvidence.map(normalizeGuardEvidence).filter(Boolean)
           : [],
       }),
     },
@@ -1694,6 +1882,22 @@ export async function apply(ctx, config = {}) {
       const reviewFeedback = reviewerProvenance.some(item => item.verified !== true)
         ? ` Reviewer verification failed: ${reviewerProvenance.filter(item => item.verified !== true).map(item => `${item.evidenceId}: ${item.reason || 'not verified'}`).join('; ')}.`
         : ''
+      const guardEvidence = checkpoint.kind === 'round' && state.config.guardVerifyCommands === true
+        ? await runGuardChecks(agent, state, checkpoint, exec.signal)
+        : []
+      const guardFailures = checkpoint.kind === 'round'
+        ? guardCommandFailures(state, { ...checkpoint, guardEvidence })
+        : []
+      const guardBlocked = guardFailures.length > 0
+      const guardFeedback = guardBlocked
+        ? ` Guard command verification failed: ${guardFailures.slice(0, 4).join('; ')}.`
+        : ''
+      const gateBlocked = reviewBlocked || guardBlocked
+      const gateReason = reviewBlocked
+        ? 'the team review gate needs a verified passing review with reviewer="<fresh subagent name>"'
+        : guardBlocked
+          ? 'guard-run command verification did not pass'
+          : ''
       const base = {
         recorded: true,
         kind: checkpoint.kind,
@@ -1712,24 +1916,26 @@ export async function apply(ctx, config = {}) {
         timeBudgetMinutes: state.config.minutes,
         elapsedMinutes,
         ...(reviewerProvenance.length > 0 ? { reviewerProvenance } : {}),
+        ...(guardEvidence.length > 0 ? { guardEvidence } : {}),
         teamReviewRequired: reviewRequired,
         hasVerifiedPassingReview: hasVerifiedReview,
+        guardVerifyCommands: state.config.guardVerifyCommands === true,
       }
       if (state.config.concise === true) {
         if (checkpoint.kind === 'plan') {
           return { ...base, message: 'Plan recorded. Work, then call sustain_checkpoint(kind="round") with evidence before ending the turn.' }
         }
         if (checkpoint.allPass && view.greenStreak >= state.config.depth) {
-          return { ...base, message: reviewBlocked
-            ? `Recorded; all criteria pass, but the team review gate needs a verified passing review with reviewer="<fresh subagent name>".${reviewFeedback}`
+          return { ...base, message: gateBlocked
+            ? `Recorded; all criteria pass, but ${gateReason}.${reviewFeedback}${guardFeedback}`
             : 'Recorded. All pass and self-review depth is met; call update_goal(action="complete") when ready.' }
         }
         if (checkpoint.allPass) {
-          return { ...base, message: `Recorded. All pass; do ${state.config.depth - view.greenStreak} more self-review pass(es) and checkpoint again.` }
+          return { ...base, message: `Recorded. All pass; do ${state.config.depth - view.greenStreak} more self-review pass(es) and checkpoint again.${guardFeedback}` }
         }
         return { ...base, message: (effectiveProgress === 'none'
           ? 'Recorded. progress=none: change approach, then checkpoint again.'
-          : 'Recorded. Fix the failing criteria, then checkpoint again.') + reviewFeedback }
+          : 'Recorded. Fix the failing criteria, then checkpoint again.') + reviewFeedback + guardFeedback }
       }
       if (checkpoint.kind === 'plan') {
         return {
@@ -1741,11 +1947,11 @@ export async function apply(ctx, config = {}) {
         ...base,
         message: checkpoint.allPass
           ? view.greenStreak >= state.config.depth
-            ? reviewBlocked
-              ? `Checkpoint recorded: all criteria pass, but the team review gate needs a verified passing review with reviewer="<fresh subagent name>".${reviewFeedback}`
+            ? gateBlocked
+              ? `Checkpoint recorded: all criteria pass, but ${gateReason}.${reviewFeedback}${guardFeedback}`
               : 'Checkpoint recorded: all criteria pass and the self-review depth is met. Call update_goal(action="complete") only after checking the goal revision, then write the completion report.'
-            : 'Checkpoint recorded: all criteria pass, but self-review depth is not yet met. Do another focused self-review and record another round checkpoint.'
-          : `Checkpoint recorded. Continue toward the failing criteria; after a no-progress result change approach instead of repeating it.${reviewFeedback}`,
+            : `Checkpoint recorded: all criteria pass, but self-review depth is not yet met. Do another focused self-review and record another round checkpoint.${guardFeedback}`
+          : `Checkpoint recorded. Continue toward the failing criteria; after a no-progress result change approach instead of repeating it.${reviewFeedback}${guardFeedback}`,
       }
     },
   })
@@ -2003,6 +2209,9 @@ export async function apply(ctx, config = {}) {
       }
       if (cfg.permissionMode !== 'off') {
         lines.push(`Permission automation is ON with mode "${cfg.permissionMode}" (ask / readonly / review / all). The user explicitly enabled it. A guard denial is authoritative: follow the named safer alternative or stop and ask the user; never retry a rejected request unchanged.`)
+      }
+      if (cfg.guardVerifyCommands === true) {
+        lines.push('Guard command verification is ON: for every plan criterion whose check is non-empty, write check as an executable shell command; the guard re-runs each passed criterion through the session shell tool (up to 5, 30s each, 60s total) and records exit code plus output digest. Exit 0 is required, and update_goal complete stays blocked until all such guard checks pass. Commands execute in the workspace and obey DSH permissions/approval.')
       }
       if (state.team) {
         lines.push(`Multi-line sustain team is ON (max ${cfg.teamMaxWorkers} active workers, max ${cfg.teamMaxTasks} tasks). You are the Lead: keep the goal, acceptance plan and final answer; use the shared team_task_* board for independent workstreams, write_scopes and dependencies. Spawn a fresh-context verifier with subagent (not subagent_fork) and do not write the same scope concurrently. Before update_goal complete: all team tasks must be completed/deleted, no worker may still be running${cfg.teamRequireReview !== false ? ', and the round checkpoint must include passing review evidence (kind="review", result="pass") with reviewer set to the verifier\'s full subagent name; the guard verifies that name against a fresh-context child that owns no write-scoped team task' : ''}.`)

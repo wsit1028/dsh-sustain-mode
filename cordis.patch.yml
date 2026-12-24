@@ -163,6 +163,7 @@
               teamMaxTasks: 24
               teamRequireReview: true
               teamDelegationBoost: true
+              guardVerifyCommands: false
 
     - id: preset-sustain-team
       name: '@deepseek-ai/dsh-agent-preset'
@@ -323,3 +324,4 @@
               teamMaxTasks: 24
               teamRequireReview: true
               teamDelegationBoost: true
+              guardVerifyCommands: false

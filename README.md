@@ -1,6 +1,6 @@
 # 持续模式（DSH Sustain mode）
 
-[English](README.en.md) · [更新记录](CHANGELOG.md) · [发布指南](docs/PUBLISHING.md) · [GitHub 仓库](https://github.com/wsit1028/dsh-sustain-mode) · 版本 1.1.0
+[English](README.en.md) · [更新记录](CHANGELOG.md) · [发布指南](docs/PUBLISHING.md) · [路线图](docs/ROADMAP.md) · [GitHub 仓库](https://github.com/wsit1028/dsh-sustain-mode) · 版本 1.2.0
 
 给 DSH 当前会话加一个**有预算、有验收门禁的 goal 循环**：每一轮都会重新请求模型并审阅上一轮结果，直到验收真正通过。提供两个 preset：**持续 · 单线（Solo）**用于顺序任务，**持续 · 多线（Team）**用 DSH Agent Teams 和 Super Agent 式协调做并行分工。还可选开启**危险权限自动放行**和**增强搜索**；这两个功能默认都是关闭的。
 
@@ -11,7 +11,7 @@
 发布到 npm 后可以这样安装：
 
 ```powershell
-dsh plugin add dsh-sustain-mode@1.1.0
+dsh plugin add dsh-sustain-mode@1.2.0
 ```
 
 发布前也可以从 [GitHub 源码](https://github.com/wsit1028/dsh-sustain-mode) 安装，或在 **插件 → 添加插件** 中选择本地目录，参见 [docs/PUBLISHING.md](docs/PUBLISHING.md)。安装后若遇到旧会话缓存，完全重启一次 DSH。
@@ -50,6 +50,7 @@ dsh plugin add dsh-sustain-mode@1.1.0
 | 任务板上限 `teamMaxTasks` | 1–100，默认 24 | 未删除的团队任务总数；达到上限后守卫拒绝 `team_task_create`。 |
 | 完成前要求审查通过证据 `teamRequireReview` | `true`（默认）/ `false` | 开启时，团队完成 `update_goal complete` 的最近 checkpoint 必须含 `kind="review"`、`result="pass"` 且通过来源核验的证据（带 `reviewer`）。守卫会核对 reviewer 是当前子智能体树里的新鲜 spawn 子会话、不是 Lead、且没有带 `write_scopes` 的团队任务；不验证审查内容或证据真实性。 |
 | 增强创建子智能体趋向 `teamDelegationBoost` | `true`（默认）/ `false` | 多线 Lead 更积极用任务板与 subagent 分工：强化运行时提示；开始团队工作但尚无任务/队友时守卫提醒一次；不强制每个小任务都创建子智能体。 |
+| 守卫重跑验收命令 `guardVerifyCommands` | `false`（默认）/ `true` | 显式开启后，本轮标为 `pass` 且 plan 中 `check` 非空的验收项，由守卫通过当前会话的 shell 工具真实重跑：最多 5 条，单条 30 秒，总计 60 秒；退出码 0 且未超时/未被沙箱拒绝才算通过，并记录退出码与输出 SHA-256 摘要。`update_goal complete` 要求这些重跑也通过。仅对可信工作区开启。 |
 
 默认配置：
 
@@ -59,7 +60,8 @@ dsh plugin add dsh-sustain-mode@1.1.0
  "enhancedSearch":false,"searchQueries":3,"searchUseGoal":true,"searchStyle":"precise",
  "searchEngine":"auto","searchFallback":true,"searchSafe":"off","searchLang":"zh",
  "searchPromptMode":"auto","searchTimeoutSec":30,
- "teamMaxWorkers":3,"teamMaxTasks":24,"teamRequireReview":true,"teamDelegationBoost":true}
+ "teamMaxWorkers":3,"teamMaxTasks":24,"teamRequireReview":true,"teamDelegationBoost":true,
+ "guardVerifyCommands":false}
 ```
 
 `/sustain config {...}` 支持同名字段；`/sustain reset` 恢复默认；`/sustain status` 返回投影 JSON。
@@ -172,7 +174,7 @@ DSH 的普通权限流程由 `approval` 策略控制。`never` 会在到达任�
 - 守卫复用全部单线预算与检查点门禁，并额外限制：`teamMaxWorkers`（默认 3）阻止超过并发上限的 `subagent`/`subagent_fork`；`teamMaxTasks`（默认 24）阻止过量 `team_task_create`；`update_goal complete` 前要求无 `pending`/`in_progress` 任务、无运行中 worker，且（默认）最近 checkpoint 有一条通过来源核验的 `kind="review"`、`result="pass"` 取证。`teamRequireReview=false` 可关闭这条证据门禁。
 - **增强创建子智能体趋向 `teamDelegationBoost` 默认开启**：运行时提示明确要求 Lead 在有至少两条独立工作线时，主动建共享任务并启动 Explorer / Implementer / Verifier 子智能体，把拆解、集成、验收和最终回答留给自己；如果团队开始后还没有任何 team task、也没有运行中的 worker，turn-stopping 守卫会提醒一次 Lead 去分工（首次计划纠偏也会带上这句话）。这只是提高倾向，不是硬性门槛：单线也能做的小任务仍可 Lead 直接完成；关闭后恢复普通团队引导，不添加这段强化提示和 nudge。
 
-团队版仍受 DSH Agent Teams 的真实限制：所有成员共享同一工作区；`write_scopes` 只是重叠提示，不是文件锁；Lead 必须自己协调“一个文件同一时刻只有一个 writer”；没有自动 worktree 隔离/合并，也不会自动释放失联成员的任务 owner。`wait_agent` 只等收件箱，任务变更不会唤醒空闲队友，需要 `send_message`。这些是流程护栏，不是可靠性证明。实现结构见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+团队版仍受 DSH Agent Teams 的真实限制：所有成员共享同一工作区；`write_scopes` 只是重叠提示，不是文件锁；Lead 必须自己协调“一个文件同一时刻只有一个 writer”；没有自动 worktree 隔离/合并，也不会自动释放失联成员的任务 owner（1.2 只增加了不可达 owner 的提醒）。`wait_agent` 只等收件箱，任务变更不会唤醒空闲队友，需要 `send_message`。这些是流程护栏，不是可靠性证明。实现结构见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
 ### 审查者溯源（1.1）
 
@@ -185,6 +187,18 @@ DSH 的普通权限流程由 `approval` 策略控制。`never` 会在到达任�
 核验结果通过 `sustain_checkpoint` 的展示元数据写入 `tool/result` 事件（`meta.kind="sustain-checkpoint"`），再由 `sustain` 投影合并进对应 evidence 的 `provenance` 字段：`sessionId`、`name`、`provider`、`fresh`、`independent`、`verified` 或失败原因 `reason`。因此它是可重放、可审计的检查点数据，不依赖进程内临时状态。团队完成门禁只接受 `result="pass"` 且 `provenance.verified=true` 的证据；`进度` 页的当前检查点与历史摘要会显示「审查者已验证 / 未验证」。
 
 这仍是一个元数据层面的独立性检查：它不能证明 reviewer 真的执行过测试、没有在其他地方写过文件，或证据内容为真；如果实现者没有使用带 `write_scopes` 的任务，或相关任务已被删除，也可能漏判。要更强的证据，留给 1.2 的可选「守卫可验证证据」。
+
+### 任务 owner 回收提醒（1.2）
+
+多线会话在 `agent/turn-stopping` 时会检查仍为 `pending` / `in_progress` 且已有 `owner` 的任务：如果该 owner 不在当前 DSH 的存活 Agent 列表里，也不在当前子智能体树的可达成员里，并且本轮还有纠偏额度，守卫会提醒 Lead 用 `team_task_update(action="reassign", owner=<live agent session id>)` 改派，或 release / delete 已失效的任务。它只提醒、不自动改任务，也不会把读取不到任务板或子智能体树当作 owner 失联。
+
+### 守卫重跑验收命令（可选，1.2）
+
+`guardVerifyCommands` 默认关闭。显式开启后，`check` 必须写成可执行的 shell 命令；每轮 `sustain_checkpoint(kind="round")` 会把 plan 里 `check` 非空、且本轮标为 `pass` 的标准交给当前会话的 shell 工具（Windows 为 `pwsh`，其他平台为 `bash`）真实重跑。最多执行 5 条，单条上限 30 秒，总计 60 秒；超时、被沙箱拒绝或启动失败都算失败。命令退出码为 0 才算通过，守卫只保存退出码、超时/沙箱标记、输出摘要（stdout/stderr 一起做 SHA-256 后取前 32 个十六进制字符）和简短说明，不保存完整 stdout/stderr 文本。
+
+重跑结果记为独立于模型证据的 `guardEvidence`，经 `tool/result` 元数据合并进 checkpoint 投影。`update_goal complete` 会逐条核对所有「本轮 pass、plan `check` 非空」的标准：缺少守卫证据或任一条未通过都会被拒绝。没有 `check` 或本轮未标 pass 的标准不会触发重跑。命令通过 `ctx.tools.execute` 走当前会话的 DSH 权限/审批与沙箱策略，不会自动提升权限；但它会真实执行工作区代码，可能修改文件或产生其他副作用，**不是只读检查**——仅在你信任的目标工作区显式开启。
+
+该功能证明的是「这条命令在本次重跑中退出 0」，并不证明它覆盖了验收标准的全部含义，也不证明模型原始证据或工作区状态没有被伪造；`check` 可能是无意义的命令。模型仍须遵守证据真实性要求。
 
 ## 档位预设（参考 GPT 的档位思路）
 
@@ -216,6 +230,7 @@ DSH 的普通权限流程由 `approval` 策略控制。`never` 会在到达任�
 
 - 先调用 `sustain_checkpoint(kind="plan")`：1–5 条验收标准（`id` / `text` / `check`）。
 - 每个回合结束前调用 `sustain_checkpoint(kind="round")`：给出验收状态、`evidenceRefs`、`evidence`、`progress`（`new` 或 `none`）、`next`。守卫会把 `progress=new` 重算为「模型声明 new 且本窗口出现新的 evidence 指纹」，重复的旧证据记为 `none`。审查类证据在 `kind="review"`、`result="pass"` 之外还要给 `reviewer="<subagent 全名>"` 才会被团队完成门禁认可。
+- 若 `guardVerifyCommands` 开启，`sustain_checkpoint` 会用会话 shell 工具重跑 plan 中 `check` 非空且本轮 `pass` 的标准；命令退出码 0 才能满足完成门禁。不要在 `check` 里写说明性文字，也不要依赖守卫自动提权或绕过审批。
 - `pass` 必须有指向非空 evidence 的引用；`allPass` 要求所有标准 pass 且都有 evidence。
 - 验收通过后，还需满足“连续全通过 round 数 ≥ 持续深度”，才能 `update_goal(action="complete")`。守卫用 `ctx.tools.guard` 拦截不合规的 complete。
 - 预算/计划/检查点耗尽时，守卫先 `pause` 或 `block` goal，再让模型写一份未完成报告。取消/暂停之后不会自动重启；用户需要 `/goal resume`。
@@ -236,7 +251,7 @@ npm run check
 npm test
 ```
 
-测试完全离线、不需要 API key。Host 测试覆盖：参数默认/校验；标准 header + 后置 `agent-preset/selected` 的重放；`approval/request` listener 的 `prepend`；ask/off/readonly 分流；自动审查的 allow / redirect / NONE 平替缺失 / 高风险 allow fail-closed；权限启用与关闭恢复；增强搜索的 prompt→关键词→**插件自带引擎 runner** 调用（断言没有 `web_search` 工具调用），LLM 失败 fallback 与关闭报错；`fast`/`deep`/`ask` 档位；原生 `ask_user_question` 答案注入改写；搜索核心的 quota 回退/冷却跳过、多引擎去重与 `seenIn`；窗口内搜索缓存命中与新窗口重查；多线 preset 的 Team 自动开启、worker/task 上限与审查证据门禁；reviewer 缺失、未知、fork、实现者任务归属与有效新鲜子会话的溯源分支；证据驱动的 progress/无进展阻塞；时限/轮数预算在团队 worker 仍在运行时的优先级；单线 complete 的计划/新鲜检查点/全通过/深度门禁；`teamDelegationBoost` 的运行时提示与一次性 Lead nudge。
+测试完全离线、不需要 API key。Host 测试覆盖：参数默认/校验；标准 header + 后置 `agent-preset/selected` 的重放；`approval/request` listener 的 `prepend`；ask/off/readonly 分流；自动审查的 allow / redirect / NONE 平替缺失 / 高风险 allow fail-closed；权限启用与关闭恢复；增强搜索的 prompt→关键词→**插件自带引擎 runner** 调用（断言没有 `web_search` 工具调用），LLM 失败 fallback 与关闭报错；`fast`/`deep`/`ask` 档位；原生 `ask_user_question` 答案注入改写；搜索核心的 quota 回退/冷却跳过、多引擎去重与 `seenIn`；窗口内搜索缓存命中与新窗口重查；多线 preset 的 Team 自动开启、worker/task 上限与审查证据门禁；reviewer 缺失、未知、fork、实现者任务归属与有效新鲜子会话的溯源分支；证据驱动的 progress/无进展阻塞；时限/轮数预算在团队 worker 仍在运行时的优先级；单线 complete 的计划/新鲜检查点/全通过/深度门禁；不可达任务 owner 的提醒与可达 owner 不提醒；`guardVerifyCommands` 的 shell 重跑、失败阻断与通过放行；`teamDelegationBoost` 的运行时提示与一次性 Lead nudge。当前共 29 项离线测试。
 
 打包/发布检查覆盖版本与 license、`engines.dsh`、`exports`/`files`、两个 preset 的 guard 默认值、中英文 locale 键与描述、图标和 release 文档。`npm pack --dry-run` 应列出所有运行文件。
 
@@ -253,12 +268,12 @@ npm test
 
 ## 限制与诚实边界
 
-- checkpoint/evidence 结构会校验，但 evidence 内容真实性仍是模型自报（1.1 只新增 reviewer 来源/新鲜上下文/任务归属的元数据核验），守卫不能证明命令真的执行或审查内容为真。深度自检只能降低“草率完成”的概率，不是可信证明。
+- checkpoint/evidence 结构会校验；1.1 增加 reviewer 来源/新鲜上下文/任务归属的元数据核验，1.2 的 `guardVerifyCommands` 可让守卫实际重跑 `check` 命令（默认关闭）。但模型自报证据的内容真实性、reviewer 是否真的独立完成工作、以及 `check` 命令是否覆盖了验收标准，仍不能被完全证明。深度自检只能降低“草率完成”的概率，不是可信证明。
 - 时限在 turn 边界检查（软 deadline）；一个正在执行的长工具调用可能越界后才停。
 - 权限自动放行不修改系统安全边界；OS 级 UAC、DPAPI、内核保护等由操作系统决定。
 - 默认 preset 是单线；多线必须显式选择。多线成员共享工作区，`write_scopes` 仅是提示，没有自动 worktree、文件锁或合并隔离。
 - 本插件没有实现 OpenAI 的 hosted persistent reasoning；`持续 24h` 档位只是 24 小时的 DSH 轮次循环窗口。
-- 参数变更依赖会话日志：若手动删改 `command/run` 记录，配置也会随之改变（投影是纯函数）；`stateVersion=8` 的投影缓存可由插件重建。
+- 参数变更依赖会话日志：若手动删改 `command/run` 记录，配置也会随之改变（投影是纯函数）；`stateVersion=9` 的投影缓存可由插件重建。
 - 搜索核心只内嵌 11 个常用引擎，不是 dsh-free-search 的全部 36 个引擎/扩展安装/设置页/学术与平台工具。无 API key 时部分引擎不可用或被限流，会自动回退；可用环境变量提供可选 key。内容爬取和网页提取不在此工具内，仍由现有 `web_fetch` 等工具负责。
 
 ## 许可与第三方

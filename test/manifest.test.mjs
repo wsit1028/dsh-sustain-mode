@@ -67,7 +67,7 @@ function extractObject(source, marker) {
 test('package manifest is publishable and includes every runtime/release file', () => {
   const pkg = json('package.json')
   assert.equal(pkg.name, 'dsh-sustain-mode')
-  assert.equal(pkg.version, '1.1.0')
+  assert.equal(pkg.version, '1.2.0')
   assert.equal(pkg.license, 'MIT')
   assert.notEqual(pkg.private, true)
   assert.equal(pkg.engines.node, '>=20')
@@ -82,7 +82,7 @@ test('package manifest is publishable and includes every runtime/release file', 
     if (exportPath.includes('*')) continue
     assert.ok(existsSync(path.join(ROOT, exportPath.replace(/^\.\//, ''))), `missing export ${exportPath}`)
   }
-  for (const file of ['README.md', 'README.en.md', 'CHANGELOG.md', 'CONTRIBUTING.md', 'CODE_OF_CONDUCT.md', 'SECURITY.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'docs/ARCHITECTURE.md', 'docs/PUBLISHING.md']) {
+  for (const file of ['README.md', 'README.en.md', 'CHANGELOG.md', 'CONTRIBUTING.md', 'CODE_OF_CONDUCT.md', 'SECURITY.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'docs/ARCHITECTURE.md', 'docs/PUBLISHING.md', 'docs/ROADMAP.md']) {
     assert.ok(existsSync(path.join(ROOT, file)), `missing release file ${file}`)
   }
 })
@@ -136,6 +136,7 @@ test('release docs, license and vendoring notes are present and no local-only pa
   assert.match(read('LICENSE'), /^MIT License/)
   assert.match(read('CHANGELOG.md'), /^# Changelog/m)
   assert.match(read('CHANGELOG.md'), /## \[1\.0\.0\] - 2026-12-19/)
+  assert.match(read('CHANGELOG.md'), /## \[1\.2\.0\] - 2026-12-24/)
   assert.match(read('THIRD_PARTY_NOTICES.md'), /dsh-free-search 1\.3\.3/)
   assert.match(read('vendor/dsh-free-search/LICENSE'), /MIT License/)
   assert.match(read('README.md'), /持续 · 多线/)
@@ -153,7 +154,7 @@ test('release docs, license and vendoring notes are present and no local-only pa
 })
 
 test('relative Markdown links resolve to files shipped in the package', () => {
-  const files = ['README.md', 'README.en.md', 'CHANGELOG.md', 'CONTRIBUTING.md', 'CODE_OF_CONDUCT.md', 'SECURITY.md', 'THIRD_PARTY_NOTICES.md', 'docs/ARCHITECTURE.md', 'docs/PUBLISHING.md']
+  const files = ['README.md', 'README.en.md', 'CHANGELOG.md', 'CONTRIBUTING.md', 'CODE_OF_CONDUCT.md', 'SECURITY.md', 'THIRD_PARTY_NOTICES.md', 'docs/ARCHITECTURE.md', 'docs/PUBLISHING.md', 'docs/ROADMAP.md']
   const missing = []
   for (const file of files) {
     const text = read(file)

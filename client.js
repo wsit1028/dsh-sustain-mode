@@ -32,6 +32,8 @@ window.__ModuleLoader__.load({
       roundsHint: '限制 goal-round-driver 的自动轮数；到达后由守卫暂停。',
       noProgress: '连续无进展上限',
       noProgressHint: '连续多少轮 progress=none 后阻塞 goal。',
+      guardVerifyCommands: '守卫重跑验收命令（可选）',
+      guardVerifyCommandsHint: '开启后，plan 中 check 非空且本轮标记 pass 的标准，会由守卫通过当前会话的 shell 工具真实重跑：最多 5 条，单条 30 秒、总计 60 秒。退出码 0 才通过，并记录退出码与输出摘要；完成门禁要求这些重跑也通过。命令遵守当前 DSH 权限/审批，仍会执行工作区代码——只对可信工作区显式开启。',
       steerPerTurn: '每回合纠偏上限',
       steerPerTurnHint: '守卫在同一回合最多插入多少次“纠偏”steer。',
       apply: '应用',
@@ -68,6 +70,7 @@ window.__ModuleLoader__.load({
       evidence: '证据',
       reviewerVerified: '审查者已验证',
       reviewerUnverified: '审查者未验证',
+      guardEvidence: '守卫重跑验收命令',
       nextAction: '下一步',
       needsUser: '需要用户',
       recent: '最近轮次',
@@ -218,6 +221,8 @@ window.__ModuleLoader__.load({
       roundsHint: 'Limits goal-round-driver rounds; the guard pauses at the limit.',
       noProgress: 'Consecutive no-progress limit',
       noProgressHint: 'Number of consecutive progress=none rounds that blocks the goal.',
+      guardVerifyCommands: 'Guard reruns acceptance commands (optional)',
+      guardVerifyCommandsHint: 'When on, the guard re-runs each non-empty plan check for criteria reported pass this round through the session shell tool: at most 5 checks, 30s each and 60s total. Only exit code 0 passes, and the exit code plus output digest are recorded; completion requires those reruns to pass. Commands obey current DSH permissions/approval and still execute workspace code — enable only in a trusted workspace.',
       steerPerTurn: 'Guard nudges per turn',
       steerPerTurnHint: 'Maximum guard steer messages inserted in one turn.',
       apply: 'Apply',
@@ -254,6 +259,7 @@ window.__ModuleLoader__.load({
       evidence: 'Evidence',
       reviewerVerified: 'Reviewer verified',
       reviewerUnverified: 'Reviewer not verified',
+      guardEvidence: 'Guard-run acceptance checks',
       nextAction: 'Next',
       needsUser: 'Needs user',
       recent: 'Recent rounds',
@@ -701,6 +707,14 @@ window.__ModuleLoader__.load({
                         ),
                       )
                       : null,
+                    checkpoint.guardEvidence && checkpoint.guardEvidence.length > 0
+                      ? h('details', { className: 'sustain-detail' },
+                        h('summary', null, `${t('guardEvidence')} (${checkpoint.guardEvidence.filter(item => item.passed === true).length}/${checkpoint.guardEvidence.length})`),
+                        h('ul', { className: 'sustain-evidence' },
+                          checkpoint.guardEvidence.map(item => h('li', { key: item.criterionId }, `${item.criterionId} [${item.result}] ${item.detail}`)),
+                        ),
+                      )
+                      : null,
                     checkpoint.next ? h('div', { className: 'sustain-muted', style: { fontSize: 12, marginTop: 6 } }, `${t('nextAction')}: ${checkpoint.next}`) : null,
                     checkpoint.needsUser ? h('div', { className: 'sustain-error', style: { fontSize: 12, marginTop: 4 } }, `${t('needsUser')}: ${checkpoint.needsUser}`) : null,
                   )
@@ -785,7 +799,7 @@ window.__ModuleLoader__.load({
                   item.next ? h('div', { className: 'sustain-history-meta', style: { marginTop: 5 } },
                     t('nextAction') + ': ' + item.next) : null,
                 item.evidenceCount > 0 ? h('div', { className: 'sustain-history-meta' },
-                  `${t('evidence')} × ${item.evidenceCount}${item.reviewTotal > 0 ? ` · ${t('reviewerVerified')} ${item.reviewVerified}/${item.reviewTotal}` : ''}`) : null,
+                  `${t('evidence')} × ${item.evidenceCount}${item.reviewTotal > 0 ? ` · ${t('reviewerVerified')} ${item.reviewVerified}/${item.reviewTotal}` : ''}${item.guardCheckTotal > 0 ? ` · ${t('guardEvidence')} ${item.guardCheckPassed}/${item.guardCheckTotal}` : ''}`) : null,
                 )),
             ),
           )
@@ -919,6 +933,7 @@ window.__ModuleLoader__.load({
                 searchEngine: 'auto', searchFallback: true, searchSafe: 'off', searchLang: 'zh',
                 searchPromptMode: 'auto', searchTimeoutSec: 30,
                 teamMaxWorkers: 3, teamMaxTasks: 24, teamRequireReview: true, teamDelegationBoost: true,
+                guardVerifyCommands: false,
               })
               setMessage(t('applied'))
             } catch (error) {
@@ -929,6 +944,16 @@ window.__ModuleLoader__.load({
           }
 
           const advanced = [
+            h('label', { className: 'sustain-check' },
+              h('input', {
+                type: 'checkbox', checked: draft.guardVerifyCommands === true,
+                onChange: event => update('guardVerifyCommands', event.target.checked),
+              }),
+              h('span', null,
+                h('strong', null, t('guardVerifyCommands')),
+                h('span', { className: 'sustain-field-hint' }, t('guardVerifyCommandsHint')),
+              ),
+            ),
             numberField('rounds', t('rounds'), t('roundsHint'), 1, 100),
             numberField('noProgress', t('noProgress'), t('noProgressHint'), 1, 10),
             numberField('steerPerTurn', t('steerPerTurn'), t('steerPerTurnHint'), 0, 4),

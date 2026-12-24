@@ -3,6 +3,32 @@
 All notable changes to this project are recorded here. The project follows
 [Semantic Versioning](https://semver.org/).
 
+## [1.2.0] - 2026-12-24
+
+### Added
+
+- **Optional guard-verified command evidence.** With the new
+  `guardVerifyCommands` setting (default off), a round checkpoint re-runs the
+  executable `check` command of every criterion reported `pass` through the
+  session's shell tool (`pwsh` on Windows, `bash` elsewhere). It runs at most 5
+  checks, 30 seconds each and 60 seconds total, requires exit code 0 (not
+  timed out or sandbox-denied), records the exit code and a SHA-256 output
+  digest, and blocks `update_goal complete` until every check-backed passing
+  criterion has guard evidence that passed. This is explicit code execution in
+  the workspace, not a read-only check; commands follow DSH permission,
+  approval and sandbox policy and never auto-escalate.
+- **Task-owner reaping reminder.** Team turn-stopping now detects active tasks
+  whose `ownerId` is neither a live Agent nor a reachable member of the current
+  subagent tree, and nudges the Lead to reassign (`team_task_update`, action
+  `reassign`, using a live session id) or release/delete obsolete tasks. It
+  never mutates the task board itself.
+- `guardVerifyCommands` is exposed in the Loop category's advanced parameters,
+  with the guard-evidence results shown in the checkpoint and history views.
+
+### Changed
+
+- Projection `stateVersion` is now 9.
+
 ## [1.1.0] - 2026-12-24
 
 ### Added

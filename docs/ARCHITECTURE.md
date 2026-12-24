@@ -32,7 +32,7 @@ in the session log:
   projection merges it into the matching checkpoint's review evidence.
 
 `viewOf(state)` produces the client-safe view. The current projection
-`stateVersion` is `8`; if the state shape changes, bump it so the replay cache
+`stateVersion` is `9`; if the state shape changes, bump it so the replay cache
 is rebuilt. No process-local state is authoritative.
 
 Round outcomes store evidence fingerprints (`evidenceKeys`). A checkpoint's
@@ -47,7 +47,9 @@ The Host plugin registers a tool guard and turn-stopping handler:
 
 1. The tool guard rejects `update_goal(action="complete")` until a plan, a
    fresh all-pass round checkpoint, enough consecutive green rounds and (for
-   team mode) no active tasks/workers and a passing review evidence exist.
+   team mode) no active tasks/workers and a passing review evidence exist. When
+   `guardVerifyCommands` is enabled it also requires passing guard evidence for
+   every passing criterion whose plan `check` is non-empty.
 2. The turn-stopping handler checks wall-clock/round/no-progress budgets first
    (even while team workers run), requests missing plans/checkpoints, steers on
    stalled work, and pauses or blocks the goal before letting a round end.
@@ -59,6 +61,20 @@ The Host plugin registers a tool guard and turn-stopping handler:
 
 The loop is DSH scheduling across model requests. It is not provider-native
 persistent reasoning and does not claim UAC/OS privilege boundaries.
+
+## Optional guard-run acceptance checks
+
+With `guardVerifyCommands: true` (default `false`), `sustain_checkpoint` calls
+the session shell tool through `ctx.tools.execute` for each plan criterion that
+is marked `pass` this round and has a non-empty `check`. It runs at most five
+checks, each capped at 30s with a 60s total budget, and treats exit code 0 with
+no timeout and no sandbox denial as a pass. The result stores the exit code,
+flags, a 32-hex-character SHA-256 output digest and a short detail (not the
+full stdout/stderr). Results travel in `tool/result.meta.guardEvidence` and are
+folded into `checkpoint.guardEvidence`; the normal completion guard requires
+them for all applicable criteria. Commands execute real workspace code under
+the agent's existing DSH permission/approval/sandbox path; the plugin does not
+escalate.
 
 ## Team mode
 
@@ -77,6 +93,10 @@ task board and subagent tools; this plugin adds:
   result metadata; the completion gate accepts only verified passing reviews.
 - optional `teamDelegationBoost` runtime guidance and a one-time turn-stopping
   nudge when no task or worker exists yet.
+- a turn-stopping owner reaping reminder: active tasks whose owner is neither
+  a live Agent nor a reachable member of the current subagent tree get a Lead
+  nudge to reassign, release or delete them. The plugin never changes the task
+  board automatically.
 
 `write_scopes` is advisory and the working directory is shared; the Lead must
 serialize writers. There is no automatic worktree or merge isolation.

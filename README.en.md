@@ -1,6 +1,6 @@
 # Sustain Mode (DSH Sustain mode)
 
-[中文](README.md) · [English](README.en.md) · [Changelog](CHANGELOG.md) · [Publishing guide](docs/PUBLISHING.md) · [GitHub repository](https://github.com/wsit1028/dsh-sustain-mode) · Version 1.1.0
+[中文](README.md) · [English](README.en.md) · [Changelog](CHANGELOG.md) · [Publishing guide](docs/PUBLISHING.md) · [Roadmap](docs/ROADMAP.md) · [GitHub repository](https://github.com/wsit1028/dsh-sustain-mode) · Version 1.2.0
 
 Give the current DSH session a **budgeted goal loop with acceptance gates**: every round requests the model again and reviews the previous round's results until acceptance truly passes. It provides two presets: **持续 · 单线（Solo）** (`sustain-solo`) for sequential tasks, and **持续 · 多线（Team）** (`sustain-team`) for parallel division of labor using DSH Agent Teams and Super Agent-style coordination. You can also optionally enable **dangerous permission auto-approval** and **enhanced search**; both features are off by default.
 
@@ -11,7 +11,7 @@ Requires DSH `0.3.0-rc.1` or a compatible `0.3.x`; running the tests requires No
 After publication to npm, you can install it as follows:
 
 ```powershell
-dsh plugin add dsh-sustain-mode@1.1.0
+dsh plugin add dsh-sustain-mode@1.2.0
 ```
 
 Before publication, you can also install from [GitHub source](https://github.com/wsit1028/dsh-sustain-mode), or choose a local directory under **Plugins → Add plugin**; see [docs/PUBLISHING.md](docs/PUBLISHING.md). If you encounter stale session cache after installation, restart DSH completely once.
@@ -50,6 +50,7 @@ Before publication, you can also install from [GitHub source](https://github.com
 | Task board cap `teamMaxTasks` | 1–100, default 24 | Total number of undeleted team tasks; at the cap, the guard denies `team_task_create`. |
 | Require passing review evidence before completion `teamRequireReview` | `true` (default) / `false` | When on, the most recent checkpoint for a team completion with `update_goal complete` must contain evidence with `kind="review"`, `result="pass"`, and verified provenance (with a `reviewer`). The guard checks that the reviewer is a fresh spawn child session in the current subagent tree, is not the Lead, and has no team task with `write_scopes`; it does not verify the review content or the truth of the evidence. |
 | Boost delegation to subagents `teamDelegationBoost` | `true` (default) / `false` | The multi-line Lead more actively uses the task board and subagent delegation: strengthens runtime guidance; when team work has started but no task or teammate exists yet, the guard nudges once; does not force creating a subagent for every small task. |
+| Guard reruns acceptance commands `guardVerifyCommands` | `false` (default) / `true` | When explicitly enabled, acceptance criteria reported `pass` this round that have a non-empty `check` in the plan are actually re-run by the guard through the current session's shell tool: at most 5 checks, 30 seconds each, and 60 seconds total; passing requires exit code 0 with no timeout or sandbox denial, and the exit code and an output SHA-256 digest are recorded. `update_goal complete` requires these reruns to pass as well. Enable only in a trusted workspace. |
 
 Default configuration:
 
@@ -59,7 +60,8 @@ Default configuration:
  "enhancedSearch":false,"searchQueries":3,"searchUseGoal":true,"searchStyle":"precise",
  "searchEngine":"auto","searchFallback":true,"searchSafe":"off","searchLang":"zh",
  "searchPromptMode":"auto","searchTimeoutSec":30,
- "teamMaxWorkers":3,"teamMaxTasks":24,"teamRequireReview":true,"teamDelegationBoost":true}
+ "teamMaxWorkers":3,"teamMaxTasks":24,"teamRequireReview":true,"teamDelegationBoost":true,
+ "guardVerifyCommands":false}
 ```
 
 `/sustain config {...}` supports fields with the same names; `/sustain reset` restores defaults; `/sustain status` returns the projection JSON.
@@ -172,7 +174,7 @@ The `ask` tier uses only one native question and does not write the user's answe
 - The guard reuses all Solo budgets and checkpoint gates, and additionally limits: `teamMaxWorkers` (default 3) blocks `subagent`/`subagent_fork` beyond the concurrency cap; `teamMaxTasks` (default 24) blocks excessive `team_task_create`; before `update_goal complete`, it requires no `pending`/`in_progress` tasks, no running workers, and (by default) a provenance-verified `kind="review"`, `result="pass"` evidence entry in the latest checkpoint. `teamRequireReview=false` can disable this evidence gate.
 - **Boost delegation to subagents `teamDelegationBoost` is on by default**: the runtime prompt explicitly asks the Lead, when there are at least two independent workstreams, to proactively create shared tasks and launch Explorer / Implementer / Verifier subagents, leaving decomposition, integration, acceptance, and the final answer to itself; if the team has started but there is no team task and no running worker, the turn-stopping guard reminds the Lead once to delegate (the first plan correction also includes this sentence). This only increases the tendency, not a hard requirement: small tasks that Solo could handle may still be completed directly by the Lead; when disabled, ordinary team guidance is restored without this enhanced prompt and nudge.
 
-The team edition is still subject to the real limitations of DSH Agent Teams: all members share one workspace; `write_scopes` is only an overlap hint, not a file lock; the Lead must coordinate “only one writer per file at a time”; there is no automatic worktree isolation/merge, and no automatic release of a disconnected member's task owner. `wait_agent` only waits on the inbox; task changes do not wake idle teammates, and `send_message` is needed. These are process guardrails, not a reliability proof. For the implementation structure, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+The team edition is still subject to the real limitations of DSH Agent Teams: all members share one workspace; `write_scopes` is only an overlap hint, not a file lock; the Lead must coordinate “only one writer per file at a time”; there is no automatic worktree isolation/merge, and no automatic release of a disconnected member's task owner (1.2 only adds a reminder for unreachable owners). `wait_agent` only waits on the inbox; task changes do not wake idle teammates, and `send_message` is needed. These are process guardrails, not a reliability proof. For the implementation structure, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ### Reviewer provenance (1.1)
 
@@ -185,6 +187,18 @@ Entries in `evidence` with `kind="review"` may carry a `reviewer` field; the val
 The verification result is written into the `tool/result` event through `sustain_checkpoint`'s display metadata (`meta.kind="sustain-checkpoint"`), then merged by the `sustain` projection into the corresponding evidence's `provenance` fields: `sessionId`, `name`, `provider`, `fresh`, `independent`, `verified`, or a failure reason `reason`. It is therefore replayable, auditable checkpoint data that does not depend on in-process temporary state. The team completion gate accepts only evidence with `result="pass"` and `provenance.verified=true`; the current checkpoint and history summaries on the `Progress` page show “Reviewer verified / not verified.”
 
 This is still a metadata-level independence check: it cannot prove that the reviewer actually ran tests, did not write files elsewhere, or that the evidence content is true; if the implementer did not use tasks with `write_scopes`, or the relevant tasks have been deleted, it may also miss issues. Stronger evidence is left to the optional “guard-verifiable evidence” in 1.2.
+
+### Task owner reaping reminder (1.2)
+
+On `agent/turn-stopping`, a multi-line session checks tasks that are still `pending` / `in_progress` and already have an `owner`: if that owner is not in DSH's live Agent list and is not a reachable member of the current subagent tree, and the turn still has nudge budget, the guard reminds the Lead to reassign with `team_task_update(action="reassign", owner=<live agent session id>)` or to release/delete obsolete tasks. It only reminds; it never edits tasks automatically, and it does not treat an unreadable task board or subagent tree as a lost owner.
+
+### Guard-run acceptance command verification (optional, 1.2)
+
+`guardVerifyCommands` is off by default. When explicitly enabled, `check` must be written as an executable shell command; each round, `sustain_checkpoint(kind="round")` hands the plan criteria whose `check` is non-empty and that are marked `pass` this round to the current session's shell tool (Windows: `pwsh`; other platforms: `bash`) for an actual rerun. At most 5 commands are executed, each capped at 30 seconds, with a 60-second total limit; a timeout, sandbox denial, or launch failure all count as failure. A command passes only with exit code 0. The guard stores only the exit code, timeout/sandbox flags, an output digest (SHA-256 over stdout and stderr together, truncated to the first 32 hexadecimal characters), and a short note; it does not store the full stdout/stderr text.
+
+The rerun results are recorded as `guardEvidence`, independent of model evidence, and merged into the checkpoint projection through `tool/result` metadata. `update_goal complete` checks every criterion that was reported `pass` this round and has a non-empty plan `check`: missing guard evidence or any check that did not pass causes rejection. Criteria without a `check`, or those not marked pass this round, do not trigger a rerun. Commands go through `ctx.tools.execute` and follow the current session's DSH permission/approval and sandbox policies; they do not automatically elevate privileges. However, they execute real workspace code and may modify files or cause other side effects; this is **not a read-only check** — enable it explicitly only in a target workspace you trust.
+
+This feature proves only that “this command exited 0 in this rerun.” It does not prove that the command covers the full meaning of the acceptance criterion, nor that the model's original evidence or the workspace state has not been fabricated; a `check` may be a meaningless command. The model must still follow the evidence-truthfulness requirements.
 
 ## Gear presets (inspired by GPT's tier model)
 
@@ -216,6 +230,7 @@ These categories are only UI groupings: all changes go into the same draft, and 
 
 - First call `sustain_checkpoint(kind="plan")`: 1–5 acceptance criteria (`id` / `text` / `check`).
 - Before each round ends, call `sustain_checkpoint(kind="round")`: provide acceptance status, `evidenceRefs`, `evidence`, `progress` (`new` or `none`), and `next`. The guard recomputes `progress=new` as “the model declares new and new evidence fingerprints appear in this window”; duplicate old evidence is recorded as `none`. Beyond `kind="review"` and `result="pass"`, review-type evidence must also provide `reviewer="<subagent full name>"` to be recognized by the team completion gate.
+- If `guardVerifyCommands` is enabled, `sustain_checkpoint` uses the session shell tool to re-run the plan criteria whose `check` is non-empty and that are marked `pass` this round; only exit code 0 satisfies the completion gate. Do not put explanatory text in `check`, and do not rely on the guard to automatically elevate privileges or bypass approval.
 - `pass` must have a reference to non-empty evidence; `allPass` requires every criterion to pass and all to have evidence.
 - After acceptance passes, the condition “consecutive all-pass rounds ≥ sustain depth” must also be satisfied before `update_goal(action="complete")`. The guard uses `ctx.tools.guard` to intercept noncompliant complete calls.
 - When the budget/plan/checkpoint is exhausted, the guard first `pause`s or `block`s the goal, then has the model write an unfinished report. Nothing restarts automatically after cancellation/pause; the user needs `/goal resume`.
@@ -236,7 +251,7 @@ npm run check
 npm test
 ```
 
-The tests are fully offline and need no API key. Host tests cover: parameter defaults/validation; replay of the standard header + trailing `agent-preset/selected`; `prepend` for the `approval/request` listener; ask/off/readonly routing; allow / redirect / missing `NONE` alternative / high-risk allow fail-closed for automated review; enabling permissions and restoring on disable; enhanced search's prompt→keywords→**plugin's own engine runner** invocation (asserting no `web_search` tool call), LLM-failure fallback and disabled-mode error; the `fast`/`deep`/`ask` tiers; injection of a native `ask_user_question` answer into the rewrite; the search core's quota fallback/cooldown skipping, multi-engine dedupe, and `seenIn`; within-window search cache hits and re-query in a new window; Team auto-enable for the multi-line preset, worker/task caps, and the review-evidence gate; provenance branches for missing, unknown, forked, implementer-owned-task, and valid fresh child-session reviewers; evidence-driven progress/no-progress blocking; precedence of the time/round budget when team workers are still running; Solo completion's plan/fresh checkpoint/all-pass/depth gates; and the runtime prompt and one-time Lead nudge of `teamDelegationBoost`.
+The tests are fully offline and need no API key. Host tests cover: parameter defaults/validation; replay of the standard header + trailing `agent-preset/selected`; `prepend` for the `approval/request` listener; ask/off/readonly routing; allow / redirect / missing `NONE` alternative / high-risk allow fail-closed for automated review; enabling permissions and restoring on disable; enhanced search's prompt→keywords→**plugin's own engine runner** invocation (asserting no `web_search` tool call), LLM-failure fallback and disabled-mode error; the `fast`/`deep`/`ask` tiers; injection of a native `ask_user_question` answer into the rewrite; the search core's quota fallback/cooldown skipping, multi-engine dedupe, and `seenIn`; within-window search cache hits and re-query in a new window; Team auto-enable for the multi-line preset, worker/task caps, and the review-evidence gate; provenance branches for missing, unknown, forked, implementer-owned-task, and valid fresh child-session reviewers; evidence-driven progress/no-progress blocking; precedence of the time/round budget when team workers are still running; Solo completion's plan/fresh checkpoint/all-pass/depth gates; reminders for unreachable task owners and no reminder for reachable owners; `guardVerifyCommands` shell reruns, blocking on failure, and allowing on pass; and the runtime prompt and one-time Lead nudge of `teamDelegationBoost`. There are currently 29 offline tests.
 
 Packaging/publishing checks cover the version and license, `engines.dsh`, `exports`/`files`, guard defaults for both presets, Chinese and English locale keys and descriptions, the icon, and release docs. `npm pack --dry-run` should list all runtime files.
 
@@ -253,12 +268,12 @@ Suggested manual acceptance: create a new Solo or **持续 · 多线** session �
 
 ## Limitations and honest boundaries
 
-- The checkpoint/evidence structure is validated, but the truth of evidence content is still self-reported by the model (1.1 only adds metadata verification of reviewer source/fresh context/task ownership); the guard cannot prove that commands really ran or that review content is true. Depth self-review can only reduce the probability of “rushed completion”; it is not a trust proof.
+- The checkpoint/evidence structure is validated; 1.1 added metadata verification of reviewer source/fresh context/task ownership, and 1.2's `guardVerifyCommands` can have the guard actually re-run `check` commands (off by default). However, the truth of model-reported evidence, whether the reviewer actually did the work independently, and whether the `check` command covers the acceptance criterion still cannot be fully proven. Depth self-review can only reduce the probability of “rushed completion”; it is not a trust proof.
 - The time limit is checked at turn boundaries (a soft deadline); a long tool call currently executing may go over the limit before stopping.
 - Permission auto-approval does not change the operating system's security boundary; OS-level UAC, DPAPI, kernel protection, etc. are decided by the operating system.
 - The default preset is Solo; Multi-line must be selected explicitly. Multi-line members share a workspace, and `write_scopes` is only a hint; there is no automatic worktree, file lock, or merge isolation.
 - This plugin does not implement OpenAI's hosted persistent reasoning; the **Persistent 24h** gear is only a 24-hour DSH round-loop window.
-- Parameter changes depend on the session log: if `command/run` records are manually deleted or modified, the configuration changes accordingly (the projection is a pure function); the `stateVersion=8` projection cache can be rebuilt by the plugin.
+- Parameter changes depend on the session log: if `command/run` records are manually deleted or modified, the configuration changes accordingly (the projection is a pure function); the `stateVersion=9` projection cache can be rebuilt by the plugin.
 - The search core embeds only 11 common engines, not all 36 dsh-free-search engines/extension installation/settings page/academic and platform tools. Without API keys, some engines are unavailable or rate-limited and fall back automatically; environment variables can supply optional keys. Content crawling and webpage extraction are not part of this tool; existing tools such as `web_fetch` still handle them.
 
 ## License and third parties

@@ -53,6 +53,7 @@ async function harness(options = {}) {
   const handlers = {}
   const toolExecutions = []
   const searchCalls = []
+  let shellQueue = []
   const contextProviders = []
   let searchError = null
   let searchSources = [{ url: 'https://example.test/result', title: 'Result', snippet: 'A real engine result', seenIn: ['bing'] }]
@@ -106,6 +107,28 @@ async function harness(options = {}) {
           const value = { answers: askAnswers }
           return {
             results: [{ callId: input.calls[0].id, result: { isError: false, value, content: [{ type: 'text', text: JSON.stringify(value) }] } }],
+            additionalContexts: [],
+            concluded: false,
+          }
+        }
+        if (input.calls[0].name === 'pwsh' || input.calls[0].name === 'bash') {
+          const next = shellQueue.shift() || { exitCode: 0, stdout: '', stderr: '' }
+          if (next.isError) {
+            return {
+              results: [{ callId: input.calls[0].id, result: { isError: true, error: { message: next.error || 'shell tool failed' }, content: [] } }],
+              additionalContexts: [],
+              concluded: false,
+            }
+          }
+          const value = {
+            kind: 'foreground', cwd: 'C:\\work\\alpha', exitCode: next.exitCode ?? 0, signal: null,
+            timedOut: next.timedOut === true, aborted: false, timeoutMs: next.timeoutMs ?? 30000,
+            stdout: { text: next.stdout ?? '', truncated: false },
+            stderr: { text: next.stderr ?? '', truncated: false },
+            ...(next.sandboxDenied ? { sandbox: { mode: 'read-only', denied: true } } : {}),
+          }
+          return {
+            results: [{ callId: input.calls[0].id, result: { isError: false, value, content: [] } }],
             additionalContexts: [],
             concluded: false,
           }
@@ -222,6 +245,7 @@ async function harness(options = {}) {
     setTeamRunning: (running) => { teamRunning = running },
     setSubagentEntries: (entries) => { subagentEntries = entries },
     setChildEvents: (id, events) => { childEvents.set(id, events) },
+    setShellResults: (results) => { shellQueue = [...results] },
     describeChild: (id, provider = 'spawn', overrides = {}) => {
       childEvents.set(id, [{
         type: 'subagent/descriptor', seq: 10,
@@ -816,9 +840,36 @@ test('team budgets still fire while workers are running (time and round budgets 
   assert.match(timeH.steers.at(-1).content[0].text, /time-budget/)
 })
 
+test('team turn-stopping nudges Lead when an active task owner is no longer reachable', async () => {
+  const h = await harness({ preset: 'sustain-team' })
+  h.setConfig({ depth: 0, teamDelegationBoost: false })
+  startGoalWindow(h)
+  recordPlan(h, 1)
+  h.feed('turn/start', { turn: 2 })
+  recordRound(h, { turn: 2, digest: 'd1', status: 'pass' })
+  h.setTeamTasks([{ id: 'T1', status: 'in_progress', ownerId: 'ghost-worker', ownerName: 'ghost' }])
+  await h.handlers['agent/turn-stopping']({ agent: h.agent, turn: 2, signal: new AbortController().signal })
+  assert.match(h.steers.at(-1).content[0].text, /Team task owner check.*T1\(ghost\)/s)
+  assert.match(h.steers.at(-1).content[0].text, /team_task_update\(action="reassign"/i)
+
+  const live = await harness({ preset: 'sustain-team' })
+  live.setConfig({ depth: 0, teamDelegationBoost: false })
+  startGoalWindow(live)
+  recordPlan(live, 1)
+  live.feed('turn/start', { turn: 2 })
+  recordRound(live, { turn: 2, digest: 'd1', status: 'pass' })
+  live.setSubagentEntries([{
+    kind: 'child', id: 'child-live', parentId: 'session-sustain-test', depth: 1,
+    path: 'worker', name: 'worker', mode: 'continuable', label: 'work', activity: 'inactive', hasChildren: false,
+  }])
+  live.setTeamTasks([{ id: 'T1', status: 'in_progress', ownerId: 'child-live', ownerName: 'worker' }])
+  await live.handlers['agent/turn-stopping']({ agent: live.agent, turn: 2, signal: new AbortController().signal })
+  assert.equal(live.steers.length, 0)
+})
+
 test('guard derives progress from new evidence instead of trusting the declared flag', async () => {
   const h = await harness()
-  assert.equal(h.definition.stateVersion, 8)
+  assert.equal(h.definition.stateVersion, 9)
   h.setConfig({ depth: 1, noProgress: 2, steerPerTurn: 2 })
   startGoalWindow(h)
   recordPlan(h, 1)
@@ -872,5 +923,37 @@ test('solo completion guard requires a plan, fresh all-pass evidence and the sel
   h.feed('user/message', { source: { kind: 'goal', round: 2 } })
   h.feed('turn/start', { turn: 3 })
   recordRound(h, { turn: 3, digest: 'd2', status: 'pass' })
+  assert.equal(completeAction(h), undefined)
+})
+
+test('optional guard command verification reruns plan checks and blocks completion on failure', async () => {
+  const h = await harness()
+  h.setConfig({ depth: 0, guardVerifyCommands: true })
+  h.feed('turn/start', { turn: 1 })
+  recordPlan(h, 1)
+  h.feed('turn/start', { turn: 2 })
+  const round = {
+    kind: 'round', summary: 'Guard verification attempt',
+    criteria: [{ id: 'A1', text: 'tests pass', check: 'npm test', status: 'pass', evidenceRefs: ['E1'] }],
+    evidence: [{ id: 'E1', kind: 'command', detail: 'npm test', result: 'pass', digest: 'd1' }],
+    progress: 'new', next: 'complete',
+  }
+  h.setShellResults([{ exitCode: 1, stdout: '', stderr: 'failed test' }])
+  const failed = await recordRoundWithProvenance(h, round, { turn: 2, callId: 'guard-fail' })
+  assert.equal(failed.guardEvidence.length, 1)
+  assert.equal(failed.guardEvidence[0].passed, false)
+  assert.equal(failed.guardEvidence[0].exitCode, 1)
+  assert.match(failed.guardEvidence[0].outputDigest, /^[0-9a-f]{32}$/)
+  assert.match(failed.message, /guard-run command verification did not pass/i)
+  assert.match(completeAction(h), /guard-run command verification did not pass/i)
+  assert.match(h.toolExecutions.at(-1).calls[0].name, /^(pwsh|bash)$/)
+  assert.equal(JSON.parse(h.toolExecutions.at(-1).calls[0].arguments).command, 'npm test')
+
+  h.feed('user/message', { source: { kind: 'goal', round: 1 } })
+  h.feed('turn/start', { turn: 3 })
+  h.setShellResults([{ exitCode: 0, stdout: 'all passed' }])
+  const passed = await recordRoundWithProvenance(h, { ...round, summary: 'Guard verification retry' }, { turn: 3, callId: 'guard-ok' })
+  assert.equal(passed.guardEvidence[0].passed, true)
+  assert.equal(h.getState().checkpoint.guardEvidence[0].passed, true)
   assert.equal(completeAction(h), undefined)
 })
