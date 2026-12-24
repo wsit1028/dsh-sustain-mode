@@ -2,7 +2,7 @@
 
 The GitHub repository is https://github.com/wsit1028/dsh-sustain-mode and the
 npm package `dsh-sustain-mode` is published (first release: 1.0.0). This
-checklist is updated for the 1.0.1 release and for later versions.
+checklist is updated for the 1.1.0 release and for later versions.
 The package is prepared for GitHub and the
 [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin)
 ecosystem.
@@ -34,18 +34,43 @@ locale files, `README*.md`, `LICENSE`, docs and tests.
 
 ## 3. Publish
 
+### Trusted publishing (preferred)
+
+`.github/workflows/publish.yml` publishes a GitHub Release through npm OIDC
+trusted publishing. It has `id-token: write`, runs no long-lived npm token,
+verifies that the release tag matches `package.json`, runs the offline checks
+and tests, checks the tarball contents, then runs
+`npm publish --access public --provenance`.
+
+One-time npm configuration (package Settings → Trusted publishing → GitHub
+Actions), matching the workflow exactly:
+
+- Organization or user: `wsit1028`
+- Repository: `dsh-sustain-mode`
+- Workflow filename: `publish.yml` (filename only)
+- Environment name: leave blank (the workflow does not set one)
+- Allowed actions: enable **Allow npm publish** (and optionally **Allow npm
+  stage publish**)
+
+Create the trusted publisher only when you are ready to publish; npm expires an
+unvalidated configuration after 2 days. Then create a GitHub Release (for
+example `v1.1.0`) and watch the **Publish to npm** workflow. The workflow needs
+npm CLI 11.5.1+ and Node 22.14+; it installs `npm@latest` on Node 24.
+
+If trusted publishing is not configured yet, manual fallback:
+
 ```powershell
 npm login
 npm publish --access public
 ```
 
 This works without a build script. After publishing, confirm the registry
-shows `dist-tags.latest = 1.0.1` **and** a downloadable `dist.tarball`. New
+shows `dist-tags.latest = 1.1.0` **and** a downloadable `dist.tarball`. New
 package names can take several minutes to become installable, and pnpm may
 deliberately prefer a release that is at least 24 hours old. To try this exact
-version immediately, install `dsh-sustain-mode@1.0.1` explicitly.
+version immediately, install `dsh-sustain-mode@1.1.0` explicitly.
 
-For a GitHub Release, tag `v1.0.1` and attach the tarball from `npm pack`.
+For a GitHub Release, tag `v1.1.0` and attach the tarball from `npm pack`.
 If you advertise a tarball via an awesome-list entry, use a stable asset name
 such as `dsh-sustain-mode.tgz` (a `latest/download/` URL resolves the tag but
 uses the asset name literally), or pin the tag and keep the version in the
@@ -54,7 +79,7 @@ asset name.
 Example Release install command (choose the channel you actually published):
 
 ```powershell
-dsh plugin add dsh-sustain-mode@1.0.1
+dsh plugin add dsh-sustain-mode@1.1.0
 # or a source install from GitHub
 dsh plugin add https://github.com/wsit1028/dsh-sustain-mode
 ```

@@ -27,9 +27,12 @@ in the session log:
   budget and audit views.
 - `sustain_checkpoint` calls are recorded through normal tool-call events, not a
   private event type.
+- `tool/result.meta` for `sustain_checkpoint` carries the verified reviewer
+  provenance (`kind: "sustain-checkpoint"`, `reviewerProvenance`); the
+  projection merges it into the matching checkpoint's review evidence.
 
 `viewOf(state)` produces the client-safe view. The current projection
-`stateVersion` is `7`; if the state shape changes, bump it so the replay cache
+`stateVersion` is `8`; if the state shape changes, bump it so the replay cache
 is rebuilt. No process-local state is authoritative.
 
 Round outcomes store evidence fingerprints (`evidenceKeys`). A checkpoint's
@@ -66,6 +69,12 @@ task board and subagent tools; this plugin adds:
 - a `teamMaxWorkers` guard for `subagent`/`subagent_fork`,
 - a `teamMaxTasks` guard for `team_task_create`,
 - completion gates for active tasks, running workers and failed review evidence,
+- reviewer provenance verification on `kind="review"` evidence: the named
+  reviewer must be a descendant in the current subagent tree, its own
+  `subagent/descriptor` must name a provider with `inheritsParentContext: false`
+  (not `fork`), it must not be the Lead, and it must own no non-deleted
+  write-scoped team task. The result is persisted through the checkpoint's tool
+  result metadata; the completion gate accepts only verified passing reviews.
 - optional `teamDelegationBoost` runtime guidance and a one-time turn-stopping
   nudge when no task or worker exists yet.
 
@@ -79,6 +88,13 @@ core builds a language-aware engine chain, applies failure classes/cooldowns,
 supports sequential fallback and concurrent `multi` merging, and deduplicates
 by normalized URL with a `seenIn` list. `timeRange` is restricted to engines
 that support it. Results are returned inside an untrusted-web-content block.
+
+Engine results are cached in process memory per session and goal window for
+15 minutes, keyed by normalized final keyword, engine, fallback, language,
+safe-search, timeRange and maxResults; a hit skips the engine call and reports
+`Cache hits`. The cache is capped at 64 entries, is cleared on restart, and is
+not consulted after the goal window changes. Query rewriting and clarification
+still run before a cache lookup.
 
 `searchPromptMode` chooses `fast` (rules only), `auto` (one rewrite), `deep`
 (rewrite + critic), or `ask` (clarifier + native `ask_user_question` via

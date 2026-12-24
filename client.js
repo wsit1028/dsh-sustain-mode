@@ -66,6 +66,8 @@ window.__ModuleLoader__.load({
       progressNone: '无新进展',
       criteria: '验收标准',
       evidence: '证据',
+      reviewerVerified: '审查者已验证',
+      reviewerUnverified: '审查者未验证',
       nextAction: '下一步',
       needsUser: '需要用户',
       recent: '最近轮次',
@@ -188,7 +190,7 @@ window.__ModuleLoader__.load({
       teamMaxTasks: '任务板上限',
       teamMaxTasksHint: '未删除的团队任务总数上限；达到上限后守卫拒绝 team_task_create。',
       teamRequireReview: '完成前要求审查通过证据',
-      teamRequireReviewHint: '开启时，完成目标前最近一轮 checkpoint 必须包含 kind=review、result=pass 的证据；还需没有活跃任务和运行中的队友。守卫只校验模型自报的 kind/result，不验证验收者是否独立或证据是否真实。',
+      teamRequireReviewHint: '开启时，完成目标前最近一轮 checkpoint 必须包含 kind=review、result=pass 且带 reviewer 的证据；还需没有活跃任务和运行中的队友。守卫会核对 reviewer 是当前子智能体树里的新鲜 spawn 子会话、不是 Lead，且没有带 write_scopes 的团队任务。审查内容和证据真实性仍不验证。',
       teamDelegationBoost: '增强创建子智能体趋向',
       teamDelegationBoostHint: '让 Lead 更积极把独立工作线交给 Explorer / Implementer / Verifier 等子智能体：强化运行时提示；尚无任务或队友时守卫会提醒一次（不是硬性要求）。',
     }
@@ -250,6 +252,8 @@ window.__ModuleLoader__.load({
       progressNone: 'No new progress',
       criteria: 'Acceptance criteria',
       evidence: 'Evidence',
+      reviewerVerified: 'Reviewer verified',
+      reviewerUnverified: 'Reviewer not verified',
       nextAction: 'Next',
       needsUser: 'Needs user',
       recent: 'Recent rounds',
@@ -372,7 +376,7 @@ window.__ModuleLoader__.load({
       teamMaxTasks: 'Task board cap',
       teamMaxTasksHint: 'Maximum undeleted team tasks; the guard denies team_task_create at the cap.',
       teamRequireReview: 'Require passing review evidence before completion',
-      teamRequireReviewHint: 'When on, the latest round checkpoint must include kind=review, result=pass evidence; no active task or running worker may remain before complete. The guard checks only the model-reported kind/result, not the reviewer’s independence or whether the evidence is true.',
+      teamRequireReviewHint: 'When on, the latest round checkpoint must include kind=review, result=pass evidence with a reviewer name; no active task or running worker may remain before complete. The guard checks that reviewer against a fresh spawn child in this subagent tree that is not the Lead and owns no write-scoped team task. It still does not verify the review content or whether the evidence is true.',
       teamDelegationBoost: 'Boost delegation to subagents',
       teamDelegationBoostHint: 'Makes the Lead proactively hand off independent workstreams to Explorer / Implementer / Verifier teammates: stronger runtime guidance and one guard nudge when no task or worker exists yet (a bias, not a hard requirement).',
     }
@@ -685,7 +689,15 @@ window.__ModuleLoader__.load({
                       ? h('details', { className: 'sustain-detail' },
                         h('summary', null, `${t('evidence')} (${checkpoint.evidence.length})`),
                         h('ul', { className: 'sustain-evidence' },
-                          checkpoint.evidence.map(item => h('li', { key: item.id }, `${item.id} [${item.kind}/${item.result}] ${item.detail}`)),
+                          checkpoint.evidence.map(item => {
+                            const provenance = item.provenance
+                            const review = item.kind === 'review'
+                              ? provenance && provenance.verified === true
+                                ? ` · ${t('reviewerVerified')}${provenance.name ? ` (${provenance.name})` : ''}`
+                                : ` · ${t('reviewerUnverified')}${provenance && provenance.reason ? `: ${provenance.reason}` : ''}`
+                              : ''
+                            return h('li', { key: item.id }, `${item.id} [${item.kind}/${item.result}] ${item.detail}${review}`)
+                          }),
                         ),
                       )
                       : null,
@@ -772,8 +784,8 @@ window.__ModuleLoader__.load({
                     : null,
                   item.next ? h('div', { className: 'sustain-history-meta', style: { marginTop: 5 } },
                     t('nextAction') + ': ' + item.next) : null,
-                  item.evidenceCount > 0 ? h('div', { className: 'sustain-history-meta' },
-                    `${t('evidence')} × ${item.evidenceCount}`) : null,
+                item.evidenceCount > 0 ? h('div', { className: 'sustain-history-meta' },
+                  `${t('evidence')} × ${item.evidenceCount}${item.reviewTotal > 0 ? ` · ${t('reviewerVerified')} ${item.reviewVerified}/${item.reviewTotal}` : ''}`) : null,
                 )),
             ),
           )

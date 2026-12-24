@@ -67,7 +67,7 @@ function extractObject(source, marker) {
 test('package manifest is publishable and includes every runtime/release file', () => {
   const pkg = json('package.json')
   assert.equal(pkg.name, 'dsh-sustain-mode')
-  assert.equal(pkg.version, '1.0.1')
+  assert.equal(pkg.version, '1.1.0')
   assert.equal(pkg.license, 'MIT')
   assert.notEqual(pkg.private, true)
   assert.equal(pkg.engines.node, '>=20')
@@ -85,6 +85,15 @@ test('package manifest is publishable and includes every runtime/release file', 
   for (const file of ['README.md', 'README.en.md', 'CHANGELOG.md', 'CONTRIBUTING.md', 'CODE_OF_CONDUCT.md', 'SECURITY.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'docs/ARCHITECTURE.md', 'docs/PUBLISHING.md']) {
     assert.ok(existsSync(path.join(ROOT, file)), `missing release file ${file}`)
   }
+})
+
+test('trusted publishing workflow is release-scoped, uses OIDC and provenance, and stores no npm token', () => {
+  const workflow = read('.github/workflows/publish.yml')
+  assert.match(workflow, /on:\s*\n\s*release:\s*\n\s*types:\s*\[published\]/)
+  assert.match(workflow, /permissions:\s*\n\s*contents:\s*read\s*\n\s*id-token:\s*write/)
+  assert.match(workflow, /Verify release tag matches package version/)
+  assert.match(workflow, /npm publish --access public --provenance/)
+  assert.doesNotMatch(workflow, /NODE_AUTH_TOKEN|NPM_TOKEN|secrets\.|_authToken/)
 })
 
 test('both presets are mounted with the public package guard and exactly mirror the runtime defaults', () => {
@@ -131,6 +140,9 @@ test('release docs, license and vendoring notes are present and no local-only pa
   assert.match(read('vendor/dsh-free-search/LICENSE'), /MIT License/)
   assert.match(read('README.md'), /持续 · 多线/)
   assert.match(read('README.en.md'), /Sustain mode/)
+  assert.ok(read('README.en.md').length > 30000, 'English README should have full parity with the settings and safety docs')
+  assert.match(read('README.en.md'), /Reviewer provenance/i)
+  assert.match(read('README.en.md'), /search cache/i)
   assert.doesNotMatch(read('README.md'), /当前实现是单线模式|\.\.\/sustain-mode-upgrade-design/)
   for (const file of ['sustain.js', 'client.js', 'search-core.js', 'index.js', 'cordis.patch.yml', 'README.md', 'README.en.md', 'docs/ARCHITECTURE.md', 'docs/PUBLISHING.md']) {
     const text = read(file)

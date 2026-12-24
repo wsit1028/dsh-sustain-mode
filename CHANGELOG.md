@@ -3,6 +3,37 @@
 All notable changes to this project are recorded here. The project follows
 [Semantic Versioning](https://semver.org/).
 
+## [1.1.0] - 2026-12-24
+
+### Added
+
+- **Reviewer provenance.** `kind="review"` evidence can name a `reviewer`; the
+  checkpoint tool resolves that name against the current DSH subagent tree,
+  reads the child's own `subagent/descriptor`/provider to distinguish a fresh
+  spawn from an inherited-context fork, rejects the Lead and write-scoped task
+  owners, and persists the result through `tool/result` presentation metadata.
+  The team completion gate now requires a verified passing review; the UI shows
+  verified/unverified reviewer status.
+- **Window-scoped search cache.** Identical final keyword/settings requests in
+  the same goal window reuse in-memory engine results for up to 15 minutes
+  (64-entry cap, process memory only) and skip the repeated engine call. Hits
+  are reported as `Cache hits`; a new goal window searches again.
+- **Trusted publishing workflow.** `.github/workflows/publish.yml` publishes a
+  GitHub Release with npm OIDC trusted publishing, provenance, a tag/version
+  check, checks, tests, and a pack-content check. No long-lived npm token is
+  stored in the repository.
+- Complete English README with full parity to the Chinese documentation.
+
+### Changed
+
+- Projection `stateVersion` is now 8.
+- `teamRequireReview` now requires a passing review whose reviewer provenance is
+  verified. A review without a `reviewer` field, an unknown reviewer, a fork, or
+  a reviewer owning a write-scoped task no longer satisfies the gate. Setting
+  `teamRequireReview=false` still disables the gate.
+- Tests now cover reviewer provenance branches, search cache window scoping,
+  and the trusted-publishing workflow.
+
 ## [1.0.1] - 2026-12-22
 
 ### Fixed

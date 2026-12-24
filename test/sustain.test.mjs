@@ -62,6 +62,12 @@ async function harness(options = {}) {
   let teamEnabled = options.teamEnabled ?? false
   let teamTasks = []
   let teamRunning = 0
+  let subagentEntries = []
+  const childEvents = new Map()
+  const subagentProviders = new Map([
+    ['spawn', { name: 'spawn', inheritsParentContext: false }],
+    ['fork', { name: 'fork', inheritsParentContext: true }],
+  ])
 
   const goal = {
     id: 'G1', revision: 1, objective: 'Fix the alpha parser regression', phase: 'active',
@@ -150,6 +156,15 @@ async function harness(options = {}) {
     },
     subagents: {
       capacityOf: () => ({ running: teamRunning, limit: 16 }),
+      rootOf: () => agent,
+      listDescendants: async () => subagentEntries,
+      getProvider: name => subagentProviders.get(name),
+    },
+    sessionQuery: {
+      readSession: async id => ({
+        inheritedEventCount: 0,
+        events: childEvents.get(id) ?? [],
+      }),
     },
     llm: {
       stream(options) {
@@ -205,6 +220,14 @@ async function harness(options = {}) {
     setAskAnswers: (answers) => { askAnswers = answers },
     setTeamTasks: (tasks) => { teamTasks = tasks },
     setTeamRunning: (running) => { teamRunning = running },
+    setSubagentEntries: (entries) => { subagentEntries = entries },
+    setChildEvents: (id, events) => { childEvents.set(id, events) },
+    describeChild: (id, provider = 'spawn', overrides = {}) => {
+      childEvents.set(id, [{
+        type: 'subagent/descriptor', seq: 10,
+        data: { version: 3, mode: 'continuable', provider, label: 'test reviewer', ...overrides },
+      }])
+    },
     isTeamEnabled: () => teamEnabled,
     llmCalls, searchCalls, contextProviders,
   }
@@ -243,6 +266,20 @@ function recordRound(h, { turn, callId = `round-${turn}`, digest = 'digest-1', d
 
 function completeAction(h) {
   return h.registrations.guard({ name: 'update_goal', agent: h.agent, arguments: { action: 'complete' } })
+}
+
+async function recordRoundWithProvenance(h, round, { turn, callId, step = 2 }) {
+  h.feed('tool/call', {
+    turn, step, callId, name: 'sustain_checkpoint', arguments: JSON.stringify(round),
+  })
+  const value = await h.registrations.sustain_checkpoint.execute(round, {
+    agent: h.agent, signal: new AbortController().signal, callId,
+  })
+  const meta = h.registrations.sustain_checkpoint.output.presentationMeta(round, value)
+  h.feed('tool/result', {
+    turn, step, message: { toolCallId: callId }, meta,
+  })
+  return value
 }
 
 test('config defaults, parsing, and concise/permission/search validation', () => {
@@ -494,6 +531,34 @@ test('enhanced search: disabled errors; LLM failure falls back to the cleaned qu
   assert.deepEqual(h.searchCalls.map(call => call.query), ['alpha error'])
 })
 
+test('enhanced search caches identical keyword/settings results inside a goal window and re-runs in a new window', async () => {
+  const h = await harness()
+  h.setConfig({
+    enhancedSearch: true, searchPromptMode: 'fast', searchQueries: 1,
+    searchEngine: 'bing', searchFallback: true, searchLang: 'en', searchSafe: 'moderate',
+  })
+  startGoalWindow(h)
+  const tool = h.registrations.enhanced_search
+  const exec = { agent: h.agent, signal: new AbortController().signal, callId: 'cache-1' }
+  const first = await tool.execute({ query: 'alpha parser bug' }, exec)
+  assert.match(first, /https:\/\/example\.test\/result/)
+  assert.equal(h.searchCalls.length, 1)
+
+  const second = await tool.execute({ query: '  ALPHA   parser bug ' }, { ...exec, callId: 'cache-2' })
+  assert.match(second, /Cache hits: 1\/1/)
+  assert.match(second, /https:\/\/example\.test\/result/)
+  assert.equal(h.searchCalls.length, 1)
+
+  h.feed('goal/change', {
+    operation: 'resume',
+    goal: { id: 'G1', revision: 2, objective: 'Fix the alpha parser regression', phase: 'active', maxGoalRounds: 256 },
+    roundsStarted: 0, createdAt: Date.now(), updatedAt: Date.now(),
+  })
+  const third = await tool.execute({ query: 'alpha parser bug' }, { ...exec, callId: 'cache-3' })
+  assert.match(third, /https:\/\/example\.test\/result/)
+  assert.equal(h.searchCalls.length, 2)
+})
+
 test('search prompt tiers: fast uses deterministic cleanup without an LLM; deep runs rewrite plus critic', async () => {
   const fast = await harness()
   fast.setConfig({ enhancedSearch: true, searchPromptMode: 'fast', searchQueries: 4 })
@@ -642,7 +707,7 @@ test('multi-line preset: team state, auto-enable, worker/task caps and independe
   }
   h.feed('tool/call', { turn: 2, step: 2, callId: 'round-1', name: 'sustain_checkpoint', arguments: JSON.stringify(round) })
   const complete = () => h.registrations.guard({ name: 'update_goal', agent: h.agent, arguments: { action: 'complete' } })
-  assert.match(complete(), /independent-review evidence/i)
+  assert.match(complete(), /no verified passing review/i)
 
   h.setTeamRunning(1)
   assert.match(complete(), /teammate worker/i)
@@ -651,8 +716,15 @@ test('multi-line preset: team state, auto-enable, worker/task caps and independe
   assert.match(complete(), /pending or in progress/i)
   h.setTeamTasks([])
 
-  round.evidence.push({ id: 'E2', kind: 'review', detail: 'fresh verifier reran npm test', result: 'pass' })
-  h.feed('tool/call', { turn: 2, step: 3, callId: 'round-2', name: 'sustain_checkpoint', arguments: JSON.stringify(round) })
+  round.evidence.push({ id: 'E2', kind: 'review', reviewer: 'reviewer', detail: 'fresh verifier reran npm test', result: 'pass' })
+  h.setSubagentEntries([{
+    kind: 'child', id: 'child-reviewer', parentId: 'session-sustain-test', depth: 1,
+    path: 'reviewer', name: 'reviewer', mode: 'continuable', label: 'verify', activity: 'inactive', hasChildren: false,
+  }])
+  h.describeChild('child-reviewer', 'spawn')
+  const recorded = await recordRoundWithProvenance(h, round, { turn: 2, callId: 'round-2', step: 3 })
+  assert.equal(recorded.reviewerProvenance[0].verified, true)
+  assert.equal(recorded.reviewerProvenance[0].sessionId, 'child-reviewer')
   assert.equal(complete(), undefined)
 
   h.setTeamRunning(3)
@@ -665,6 +737,60 @@ test('multi-line preset: team state, auto-enable, worker/task caps and independe
     h.registrations.guard({ name: 'team_task_create', agent: h.agent, arguments: { title: 'more work' } }),
     /already has 2 tasks \(limit 2\)/i,
   )
+})
+
+test('review provenance rejects missing, unknown, forked and write-task reviewers, and accepts a fresh child', async () => {
+  const h = await harness({ preset: 'sustain-team' })
+  h.setConfig({ depth: 0, teamRequireReview: true })
+  h.feed('turn/start', { turn: 1 })
+  recordPlan(h, 1)
+  h.feed('turn/start', { turn: 2 })
+  const makeRound = (reviewer) => ({
+    kind: 'round', summary: 'Review provenance round',
+    criteria: [{ id: 'A1', text: 'tests pass', check: 'npm test', status: 'pass', evidenceRefs: ['E1', 'E2'] }],
+    evidence: [
+      { id: 'E1', kind: 'command', detail: 'npm test', result: 'pass', digest: 'test-digest' },
+      { id: 'E2', kind: 'review', detail: 'fresh verifier reran npm test', result: 'pass', ...(reviewer === undefined ? {} : { reviewer }) },
+    ],
+    progress: 'new', next: 'complete',
+  })
+  const reviewerEntry = (id, path) => ({
+    kind: 'child', id, parentId: 'session-sustain-test', depth: 1, path, name: path.split('/').pop(),
+    mode: 'continuable', label: 'verify', activity: 'inactive', hasChildren: false,
+  })
+
+  let value = await recordRoundWithProvenance(h, makeRound(), { turn: 2, callId: 'prov-missing' })
+  assert.equal(value.reviewerProvenance[0].verified, false)
+  assert.match(value.reviewerProvenance[0].reason, /reviewer is missing/i)
+  assert.match(completeAction(h), /no verified passing review/i)
+
+  value = await recordRoundWithProvenance(h, makeRound('ghost'), { turn: 2, callId: 'prov-unknown' })
+  assert.match(value.reviewerProvenance[0].reason, /not a child/i)
+  assert.match(completeAction(h), /not a child/i)
+
+  h.setSubagentEntries([reviewerEntry('child-fork', 'forker')])
+  h.describeChild('child-fork', 'fork')
+  value = await recordRoundWithProvenance(h, makeRound('forker'), { turn: 2, callId: 'prov-fork' })
+  assert.equal(value.reviewerProvenance[0].fresh, false)
+  assert.match(value.reviewerProvenance[0].reason, /inherits parent context/i)
+  assert.match(completeAction(h), /inherits parent context/i)
+
+  h.setSubagentEntries([reviewerEntry('child-impl', 'implementer')])
+  h.describeChild('child-impl', 'spawn')
+  h.setTeamTasks([{ id: 'T1', status: 'completed', ownerId: 'child-impl', writeScopes: ['src/**'] }])
+  value = await recordRoundWithProvenance(h, makeRound('implementer'), { turn: 2, callId: 'prov-impl' })
+  assert.equal(value.reviewerProvenance[0].independent, false)
+  assert.match(value.reviewerProvenance[0].reason, /write-scoped team task/i)
+  assert.match(completeAction(h), /write-scoped team task/i)
+
+  h.setTeamTasks([])
+  h.setSubagentEntries([reviewerEntry('child-fresh', 'reviewer')])
+  h.describeChild('child-fresh', 'spawn')
+  value = await recordRoundWithProvenance(h, makeRound('reviewer'), { turn: 2, callId: 'prov-ok' })
+  assert.equal(value.reviewerProvenance[0].verified, true)
+  assert.equal(value.reviewerProvenance[0].sessionId, 'child-fresh')
+  assert.equal(h.getState().checkpoint.evidence.find(item => item.id === 'E2').provenance.verified, true)
+  assert.equal(completeAction(h), undefined)
 })
 
 test('team budgets still fire while workers are running (time and round budgets win)', async () => {
@@ -692,7 +818,7 @@ test('team budgets still fire while workers are running (time and round budgets 
 
 test('guard derives progress from new evidence instead of trusting the declared flag', async () => {
   const h = await harness()
-  assert.equal(h.definition.stateVersion, 7)
+  assert.equal(h.definition.stateVersion, 8)
   h.setConfig({ depth: 1, noProgress: 2, steerPerTurn: 2 })
   startGoalWindow(h)
   recordPlan(h, 1)

@@ -1,6 +1,6 @@
 {
   "name": "dsh-sustain-mode",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "Sustain mode for DeepSeek Harness: budgeted goal loops with verifiable checkpoints, opt-in permission automation, self-contained multi-engine search, and a Super Agent-style team preset.",
   "license": "MIT",
   "author": "dsh-sustain-mode contributors",
