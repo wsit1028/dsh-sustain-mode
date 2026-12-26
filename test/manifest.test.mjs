@@ -67,7 +67,8 @@ function extractObject(source, marker) {
 test('package manifest is publishable and includes every runtime/release file', () => {
   const pkg = json('package.json')
   assert.equal(pkg.name, 'dsh-sustain-mode')
-  assert.equal(pkg.version, '1.2.0')
+  assert.equal(pkg.version, '1.3.0')
+  assert.match(read('client.js'), new RegExp(`const PLUGIN_VERSION = '${pkg.version.replace(/\./g, '\\.')}'`))
   assert.equal(pkg.license, 'MIT')
   assert.notEqual(pkg.private, true)
   assert.equal(pkg.engines.node, '>=20')
@@ -137,6 +138,7 @@ test('release docs, license and vendoring notes are present and no local-only pa
   assert.match(read('CHANGELOG.md'), /^# Changelog/m)
   assert.match(read('CHANGELOG.md'), /## \[1\.0\.0\] - 2026-12-19/)
   assert.match(read('CHANGELOG.md'), /## \[1\.2\.0\] - 2026-12-24/)
+  assert.match(read('CHANGELOG.md'), /## \[1\.3\.0\] - 2026-12-26/)
   assert.match(read('THIRD_PARTY_NOTICES.md'), /dsh-free-search 1\.3\.3/)
   assert.match(read('vendor/dsh-free-search/LICENSE'), /MIT License/)
   assert.match(read('README.md'), /持续 · 多线/)

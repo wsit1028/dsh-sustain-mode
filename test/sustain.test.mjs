@@ -503,10 +503,19 @@ test('enhanced search: prompt-rewritten keywords drive the self-contained engine
 
   const tool = h.registrations.enhanced_search
   assert.ok(tool)
-  const result = await tool.execute(
-    { query: 'please search for the alpha parser bug', context: 'Windows / Node 24' },
+  const searchArgs = { query: 'please search for the alpha parser bug', context: 'Windows / Node 24' }
+  const output = await tool.execute(
+    searchArgs,
     { agent: h.agent, signal: new AbortController().signal, callId: 'outer-1' },
   )
+  const result = output.text
+  assert.equal(output.lastSearch.engineNames[0], 'bing')
+  assert.equal(output.lastSearch.plannedQueries, 2)
+  assert.equal(output.lastSearch.attemptedQueries, 2)
+  assert.equal(output.lastSearch.health.engines.length, 11)
+  assert.equal(output.lastSearch.health.coolingCount, 0)
+  h.feed('tool/result', { meta: tool.output.presentationMeta(searchArgs, output) })
+  assert.equal(h.definition.wire.view(h.getState()).lastSearch.engineSetting, 'bing')
   assert.match(result, /alpha parser err 123/)
   assert.match(result, /alpha parser workaround/)
   assert.match(result, /self-contained multi-engine core/)
@@ -545,10 +554,10 @@ test('enhanced search: disabled errors; LLM failure falls back to the cleaned qu
 
   h.setConfig({ enhancedSearch: true, searchQueries: 2, searchPromptMode: 'auto' })
   h.failLlm('no model route')
-  const result = await tool.execute(
+  const result = (await tool.execute(
     { query: 'please search for alpha error' },
     { agent: h.agent, signal: new AbortController().signal, callId: 'outer-2' },
-  )
+  )).text
   assert.match(result, /fallback; no model route/)
   assert.match(result, /alpha error/)
   assert.equal(h.toolExecutions.length, 0)
@@ -564,11 +573,13 @@ test('enhanced search caches identical keyword/settings results inside a goal wi
   startGoalWindow(h)
   const tool = h.registrations.enhanced_search
   const exec = { agent: h.agent, signal: new AbortController().signal, callId: 'cache-1' }
-  const first = await tool.execute({ query: 'alpha parser bug' }, exec)
+  const first = (await tool.execute({ query: 'alpha parser bug' }, exec)).text
   assert.match(first, /https:\/\/example\.test\/result/)
   assert.equal(h.searchCalls.length, 1)
 
-  const second = await tool.execute({ query: '  ALPHA   parser bug ' }, { ...exec, callId: 'cache-2' })
+  const secondResult = await tool.execute({ query: '  ALPHA   parser bug ' }, { ...exec, callId: 'cache-2' })
+  const second = secondResult.text
+  assert.equal(secondResult.lastSearch.cacheHits, 1)
   assert.match(second, /Cache hits: 1\/1/)
   assert.match(second, /https:\/\/example\.test\/result/)
   assert.equal(h.searchCalls.length, 1)
@@ -578,18 +589,35 @@ test('enhanced search caches identical keyword/settings results inside a goal wi
     goal: { id: 'G1', revision: 2, objective: 'Fix the alpha parser regression', phase: 'active', maxGoalRounds: 256 },
     roundsStarted: 0, createdAt: Date.now(), updatedAt: Date.now(),
   })
-  const third = await tool.execute({ query: 'alpha parser bug' }, { ...exec, callId: 'cache-3' })
+  const third = (await tool.execute({ query: 'alpha parser bug' }, { ...exec, callId: 'cache-3' })).text
   assert.match(third, /https:\/\/example\.test\/result/)
   assert.equal(h.searchCalls.length, 2)
+})
+
+test('enhanced search records a lastSearch health snapshot even when every query fails', async () => {
+  const h = await harness()
+  h.setConfig({ enhancedSearch: true, searchPromptMode: 'fast', searchQueries: 1 })
+  h.setSearchError('all engines unreachable')
+  const tool = h.registrations.enhanced_search
+  const args = { query: 'alpha failure probe' }
+  const output = await tool.execute(args, { agent: h.agent, signal: new AbortController().signal, callId: 'fail-1' })
+  assert.match(output.text, /Enhanced search failed/i)
+  assert.equal(output.lastSearch.attemptedQueries, 1)
+  assert.equal(output.lastSearch.plannedQueries, 1)
+  assert.equal(output.lastSearch.health.engines.length, 11)
+  const meta = tool.output.presentationMeta(args, output)
+  assert.equal(meta.kind, 'sustain-search')
+  h.feed('tool/result', { meta })
+  assert.equal(h.getState().lastSearch.rawQuery, 'alpha failure probe')
 })
 
 test('search prompt tiers: fast uses deterministic cleanup without an LLM; deep runs rewrite plus critic', async () => {
   const fast = await harness()
   fast.setConfig({ enhancedSearch: true, searchPromptMode: 'fast', searchQueries: 4 })
-  let result = await fast.registrations.enhanced_search.execute(
+  let result = (await fast.registrations.enhanced_search.execute(
     { query: 'please search for alpha parser' },
     { agent: fast.agent, signal: new AbortController().signal, callId: 'fast-1' },
-  )
+  )).text
   assert.match(result, /Prompt mode: fast/)
   assert.equal(fast.llmCalls.length, 0)
   assert.equal(fast.searchCalls[0].query, 'alpha parser')
@@ -600,10 +628,10 @@ test('search prompt tiers: fast uses deterministic cleanup without an LLM; deep 
     JSON.stringify({ queries: ['alpha candidate one', 'alpha candidate two'] }),
     JSON.stringify({ queries: ['alpha critic final'] }),
   ])
-  result = await deep.registrations.enhanced_search.execute(
+  result = (await deep.registrations.enhanced_search.execute(
     { query: 'alpha parser bug' },
     { agent: deep.agent, signal: new AbortController().signal, callId: 'deep-1' },
-  )
+  )).text
   assert.match(result, /Prompt mode: deep/)
   assert.equal(deep.llmCalls.length, 2)
   assert.match(deep.llmCalls[1].system, /review candidate search-engine keywords/)
@@ -624,10 +652,10 @@ test('ask prompt tier: calls native ask_user_question, then feeds the answer int
   ])
   h.setAskAnswers([{ id: 'sustain-search-clarify', selected: ['Node 24'], custom: '' }])
 
-  const result = await h.registrations.enhanced_search.execute(
+  const result = (await h.registrations.enhanced_search.execute(
     { query: 'alpha parser bug' },
     { agent: h.agent, signal: new AbortController().signal, callId: 'ask-1' },
-  )
+  )).text
   assert.match(result, /Clarification asked: Which Node version do you use\?\nAnswer: Node 24/)
   assert.equal(h.toolExecutions.length, 1)
   assert.equal(h.toolExecutions[0].calls[0].name, 'ask_user_question')
@@ -654,6 +682,13 @@ test('self-contained search core: quota fallback, cooldown skip, multi-engine de
   assert.deepEqual(seen, ['bing', 'exa'])
   assert.equal(first.provider, 'exa')
   assert.match(first.notes.join(' '), /bing failed \(quota\)/)
+  const health = searchCore.searchHealthSnapshot(1000)
+  assert.equal(health.coolingCount, 1)
+  assert.equal(health.engines.length, 11)
+  const bingHealth = health.engines.find(engine => engine.id === 'bing')
+  assert.equal(bingHealth.status, 'cooling')
+  assert.equal(bingHealth.failureClass, 'quota')
+  assert.equal(bingHealth.remainingMs, 30 * 60 * 1000)
 
   seen.length = 0
   const second = await searchCore.searchUsingEngines(base)
@@ -661,6 +696,7 @@ test('self-contained search core: quota fallback, cooldown skip, multi-engine de
   assert.equal(second.provider, 'exa')
 
   searchCore.resetSearchCooldowns()
+  assert.equal(searchCore.searchHealthSnapshot(3000).coolingCount, 0)
   const multiSeen = []
   const multi = await searchCore.searchUsingEngines({
     query: 'alpha', engine: 'multi', fallback: false, lang: 'en', timeoutMs: 5000,
@@ -869,7 +905,7 @@ test('team turn-stopping nudges Lead when an active task owner is no longer reac
 
 test('guard derives progress from new evidence instead of trusting the declared flag', async () => {
   const h = await harness()
-  assert.equal(h.definition.stateVersion, 9)
+  assert.equal(h.definition.stateVersion, 10)
   h.setConfig({ depth: 1, noProgress: 2, steerPerTurn: 2 })
   startGoalWindow(h)
   recordPlan(h, 1)
@@ -956,4 +992,38 @@ test('optional guard command verification reruns plan checks and blocks completi
   assert.equal(passed.guardEvidence[0].passed, true)
   assert.equal(h.getState().checkpoint.guardEvidence[0].passed, true)
   assert.equal(completeAction(h), undefined)
+})
+
+test('records the last stop reason across resume and clears it only for a newly created goal', async () => {
+  const h = await harness()
+  startGoalWindow(h)
+  h.feed('user/message', {
+    source: { kind: 'sustain-guard' },
+    content: [{ type: 'text', text: '[sustain guard] STOP ... blocked by the sustain guard (sustain-no-progress).' }],
+  })
+  assert.equal(h.definition.wire.view(h.getState()).lastStop.reason, 'sustain-no-progress')
+  assert.equal(h.getState().steerCount, 1)
+
+  h.feed('goal/change', {
+    operation: 'resume',
+    goal: { id: 'G1', revision: 2, objective: 'resume', phase: 'active', maxGoalRounds: 256 },
+    roundsStarted: 0, createdAt: Date.now(), updatedAt: Date.now(),
+  })
+  assert.equal(h.definition.wire.view(h.getState()).lastStop.reason, 'sustain-no-progress')
+
+  h.feed('goal/change', {
+    operation: 'block',
+    goal: {
+      id: 'G1', revision: 3, objective: 'blocked', phase: 'blocked', maxGoalRounds: 256,
+      blockedReason: { code: 'time-budget', message: 'deadline reached' },
+    },
+  })
+  assert.equal(h.definition.wire.view(h.getState()).lastStop.reason, 'time-budget')
+
+  h.feed('goal/change', {
+    operation: 'create',
+    goal: { id: 'G2', revision: 1, objective: 'new goal', phase: 'active', maxGoalRounds: 256 },
+    roundsStarted: 0, createdAt: Date.now(), updatedAt: Date.now(),
+  })
+  assert.equal(h.definition.wire.view(h.getState()).lastStop, null)
 })

@@ -32,8 +32,14 @@ in the session log:
   projection merges it into the matching checkpoint's review evidence.
 
 `viewOf(state)` produces the client-safe view. The current projection
-`stateVersion` is `9`; if the state shape changes, bump it so the replay cache
+`stateVersion` is `10`; if the state shape changes, bump it so the replay cache
 is rebuilt. No process-local state is authoritative.
+
+The projection also keeps `lastStop` (derived from guard stop messages and
+goal pause/block/complete transitions) and `lastSearch` (the most recent
+`enhanced_search` metadata snapshot). Neither adds a new session event type:
+both are folded from existing `user/message`, `goal/change`, and `tool/result`
+events.
 
 Round outcomes store evidence fingerprints (`evidenceKeys`). A checkpoint's
 effective progress is `new` only when the model declared `new` and at least one
@@ -120,6 +126,32 @@ still run before a cache lookup.
 (rewrite + critic), or `ask` (clarifier + native `ask_user_question` via
 `ctx.tools.execute` before rewriting). All LLM rewriting is optional and
 fail-opens to the cleaned query while the search itself still runs.
+
+`enhanced_search` returns an internal `{ text, lastSearch }` value. The model
+still sees only `text` through `output.render`; `presentationMeta` persists
+`lastSearch` on `tool/result.meta` (`kind: "sustain-search"`). `lastSearch`
+contains the engine names actually used, cache hits, planned and attempted
+query counts, clipped search notes, and `searchHealthSnapshot()` from
+search-core: all 11 concrete engines with `ready`/`cooling`, failure class,
+absolute `until` and the process-local cooldown count. The snapshot is also
+returned when every query fails (the tool result reports failure text without
+throwing away the health metadata). Cooldowns stay process-local and clear on
+restart; the panel is a last-search snapshot, not a live countdown.
+
+## Observability and diagnostics
+
+The Loop view's team usage panel reads DSH's built-in `agentTeam` and
+`subagentCatalog` projections; it adds no parallel task/usage store and covers
+direct children only. Per-task statuses and per-worker owned counts are
+derived client-side; no token usage is estimated.
+
+The Progress view can copy a JSON run report built from the sustain view and
+goal projection. It includes budgets, stop reason, retained
+history counts (with the 24-entry limit flag), the current checkpoint and last
+retained round, criterion statuses, reviewer/guard verification flags and
+enumerated reason codes, and a search health summary. It deliberately excludes
+session ids, the objective, raw command checks/outputs/digests and excerpts,
+free-form reviewer failures, and search query/notes text.
 
 ## Verification
 

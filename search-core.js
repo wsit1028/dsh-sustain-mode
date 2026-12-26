@@ -59,6 +59,25 @@ export function resetSearchCooldowns() {
   cooldowns.clear()
 }
 
+/** Snapshot the process-local engine cooldowns without exposing raw failure text. */
+export function searchHealthSnapshot(now = Date.now()) {
+  const engines = ALL_ENGINE_IDS.map(id => {
+    const entry = cooldowns.get(id)
+    if (entry && entry.until > now) {
+      return {
+        id,
+        status: 'cooling',
+        failureClass: entry.failureClass,
+        until: entry.until,
+        remainingMs: entry.until - now,
+      }
+    }
+    if (entry) cooldowns.delete(id)
+    return { id, status: 'ready' }
+  })
+  return { at: now, coolingCount: engines.filter(engine => engine.status === 'cooling').length, engines }
+}
+
 function cjk(text) {
   return /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/u.test(text)
 }
@@ -95,16 +114,16 @@ export function classifySearchFailure(message) {
 }
 
 function cooldownActive(id, now) {
-  const until = cooldowns.get(id)
-  if (until === undefined) return false
-  if (until > now) return true
+  const entry = cooldowns.get(id)
+  if (entry === undefined) return false
+  if (entry.until > now) return true
   cooldowns.delete(id)
   return false
 }
 
 function rememberFailure(id, failureClass, now) {
   const ms = FAILURE_COOLDOWNS[failureClass] ?? 0
-  if (ms > 0) cooldowns.set(id, now + ms)
+  if (ms > 0) cooldowns.set(id, { until: now + ms, failureClass })
 }
 
 function apiKey(cfg, ...names) {

@@ -16,24 +16,30 @@ capability or a live UI pass is marked as such.
   README.
 - **1.2.0** — optional guard-run command verification (`guardVerifyCommands`,
   default off); team task-owner reaping reminder.
+- **1.3.0** — team task/worker usage panels from DSH projections, engine
+  health snapshot in the Loop view, copyable operator run report, and derived
+  `lastStop` reasons.
 
-## 1.3 — observability and team ergonomics
+## 1.3.0 — observability and team ergonomics (shipped)
 
-1. **Team usage view** — show per-worker activity, completed/in-progress task
-   counts, elapsed time and stop reasons in the Loop / Progress views. Start
-   from data already available through DSH Agent Teams and subagent catalogs;
-   do not add a parallel state store. Token usage should be labelled as an
-   estimate unless the session log provides measured usage.
-2. **Engine health panel** — expose the search core's process-local cooldown
-   map (engine, failure class, retry-after) and last search notes in the UI.
-   Make the transient/process-local nature explicit. Add a manual reset only
-   if it maps to an explicit user action.
-3. **Operator diagnostics** — add a copyable run report (budgets used, stop
-   reason, checkpoint/evidence counts, reviewer/guard verification results) for
-   issue reports. Keep secrets and raw command output out of the report.
-4. **UI visual acceptance** — capture real DSH screenshots in light/dark and
-   narrow layouts. Required before advertising optional marketplace assets or
-   adding screenshots.json; the current release has no verified screenshots.
+1. **Team usage view** — reads DSH `agentTeam` and `subagentCatalog`
+   projections (no parallel state store) to show task counts, worker labels/
+   modes/created ages and owned task counts. It does not infer live process
+   activity or estimate token usage.
+2. **Engine health panel** — records the last `enhanced_search` snapshot via
+   tool result metadata: engine names, cache hits, last notes, and the
+   process-local cooldown status/failure class/until for all 11 engines. It is
+   explicitly last-search-only and is cleared on restart.
+3. **Operator diagnostics** — Progress view copies a JSON run report with
+   budgets, stop reason, checkpoint counts, criterion statuses, reviewer and
+   guard verification flags, and search health summary. Raw commands, raw
+   outputs, search queries/notes and the objective are omitted.
+
+**Still open from the original 1.3 list:** real UI screenshots in light/dark
+and narrow layouts. The desktop screenshot tool used during development
+returned `WINDOW_CHANGED`; no visual acceptance was claimed and no
+`screenshots.json` was added. This remains a release gate for marketplace
+assets.
 
 ## 1.4 — experimental isolation (opt-in only)
 

@@ -8,6 +8,7 @@ window.__ModuleLoader__.load({
     const NS = 'sustainMode'
     const TAB_ID = 'dsh-sustain-mode'
     const TAB_KIND = 'sustain'
+    const PLUGIN_VERSION = '1.3.0'
 
     const zh = {
       tabTitle: '持续循环',
@@ -71,6 +72,38 @@ window.__ModuleLoader__.load({
       reviewerVerified: '审查者已验证',
       reviewerUnverified: '审查者未验证',
       guardEvidence: '守卫重跑验收命令',
+      teamUsage: '团队用量',
+      teamUsageNote: '来自 DSH agentTeam 与 subagentCatalog 投影；仅直接子智能体，任务归属不代表实时进程活动。',
+      teamUsageIncomplete: '任务板投影报告了错误；以上计数可能只是最后一份有效快照。',
+      teamTasks: '任务板',
+      teamWorkers: '队友',
+      teamPending: '待处理',
+      teamInProgress: '进行中',
+      teamCompleted: '已完成',
+      teamUnowned: '未分配',
+      teamNoWorkers: '暂无直接子智能体记录。',
+      teamNoTasks: '任务板暂无任务。',
+      teamWorkerAge: '{minutes} 分钟前创建',
+      teamWorkerTasks: '待处理 {pending} · 进行中 {active} · 已完成 {completed}',
+      teamWorkerUnassigned: '没有任务归属',
+      lastStop: '最近停止',
+      noStopRecorded: '暂无停止记录',
+      tokenUsageNote: 'Token 用量：当前没有可核对的窗口统计，不做估算。',
+      engineHealth: '引擎健康',
+      engineHealthEmpty: '尚无搜索记录。调用 enhanced_search 后，这里显示上次搜索的引擎健康快照。',
+      engineHealthNoData: '暂无记录',
+      engineHealthNote: '进程内冷却快照（重启清空），只在每次 enhanced_search 后更新；不是实时倒计时。',
+      lastSearchLabel: '最近搜索',
+      engineReady: '可用',
+      engineCooling: '冷却中',
+      searchCacheHits: '缓存命中',
+      searchQueriesCount: '关键词数',
+      searchEnginesUsed: '使用引擎',
+      searchTime: '搜索时间',
+      searchNotes: '搜索备注',
+      copyReport: '复制运行摘要',
+      reportCopied: '运行摘要已复制',
+      reportCopyFailed: '复制失败：{message}',
       nextAction: '下一步',
       needsUser: '需要用户',
       recent: '最近轮次',
@@ -260,6 +293,38 @@ window.__ModuleLoader__.load({
       reviewerVerified: 'Reviewer verified',
       reviewerUnverified: 'Reviewer not verified',
       guardEvidence: 'Guard-run acceptance checks',
+      teamUsage: 'Team usage',
+      teamUsageNote: 'From DSH agentTeam and subagentCatalog projections; direct children only; task ownership does not imply live process activity.',
+      teamUsageIncomplete: 'The task-board projection reported an error; these counts may be only the last valid snapshot.',
+      teamTasks: 'Task board',
+      teamWorkers: 'Workers',
+      teamPending: 'Pending',
+      teamInProgress: 'In progress',
+      teamCompleted: 'Completed',
+      teamUnowned: 'Unowned',
+      teamNoWorkers: 'No direct subagent records yet.',
+      teamNoTasks: 'No tasks on the board.',
+      teamWorkerAge: 'created {minutes} min ago',
+      teamWorkerTasks: 'pending {pending} · in progress {active} · completed {completed}',
+      teamWorkerUnassigned: 'no owned tasks',
+      lastStop: 'Last stop',
+      noStopRecorded: 'No stop recorded',
+      tokenUsageNote: 'Token usage: no verifiable metrics for this window are available here; not estimated.',
+      engineHealth: 'Engine health',
+      engineHealthEmpty: 'No search yet. After enhanced_search, this shows the engine-health snapshot from the last search.',
+      engineHealthNoData: 'No data yet',
+      engineHealthNote: 'In-process cooldown snapshot (cleared on restart), updated only after enhanced_search; not a live countdown.',
+      lastSearchLabel: 'Last search',
+      engineReady: 'ready',
+      engineCooling: 'cooling',
+      searchCacheHits: 'Cache hits',
+      searchQueriesCount: 'Keywords',
+      searchEnginesUsed: 'Engines used',
+      searchTime: 'Searched at',
+      searchNotes: 'Search notes',
+      copyReport: 'Copy run report',
+      reportCopied: 'Run report copied',
+      reportCopyFailed: 'Copy failed: {message}',
       nextAction: 'Next',
       needsUser: 'Needs user',
       recent: 'Recent rounds',
@@ -524,16 +589,192 @@ window.__ModuleLoader__.load({
           return h('span', { className: `sustain-dot ${phase || ''}`, 'aria-hidden': true })
         }
 
+        function teamUsageOf(agentTeam, subagentCatalog) {
+          const tasks = Array.isArray(agentTeam && agentTeam.tasks) ? agentTeam.tasks : []
+          const workers = Array.isArray(subagentCatalog) ? subagentCatalog : []
+          const counts = { pending: 0, in_progress: 0, completed: 0 }
+          for (const task of tasks) {
+            if (task && Object.prototype.hasOwnProperty.call(counts, task.status)) counts[task.status] += 1
+          }
+          const workerRows = workers.map(worker => {
+            const id = worker && worker.id ? String(worker.id) : ''
+            const owned = tasks.filter(task => task && id && String(task.ownerId || '') === id)
+            const ownedCounts = { pending: 0, in_progress: 0, completed: 0 }
+            for (const task of owned) {
+              if (task && Object.prototype.hasOwnProperty.call(ownedCounts, task.status)) ownedCounts[task.status] += 1
+            }
+            return {
+              id,
+              name: (worker && worker.name) || (worker && worker.label) || id || 'worker',
+              label: (worker && worker.label) || '',
+              mode: (worker && worker.mode) || 'unknown',
+              createdAt: worker && Number.isFinite(worker.createdAt) ? worker.createdAt : null,
+              counts: ownedCounts,
+              ownedTotal: owned.length,
+            }
+          })
+          return {
+            counts,
+            total: tasks.length,
+            unowned: tasks.filter(task => task && task.status === 'pending' && !task.ownerId).length,
+            workers: workerRows,
+            incomplete: !!(agentTeam && agentTeam.failure),
+          }
+        }
+
+        function reviewerReasonCode(reason) {
+          const text = String(reason || '').toLowerCase()
+          if (text === '') return 'unverified'
+          if (text.includes('reviewer is missing')) return 'missing-reviewer'
+          if (text.includes('not a child')) return 'reviewer-not-found'
+          if (text.includes('reviewer is the lead')) return 'reviewer-is-lead'
+          if (text.includes('write-scoped')) return 'write-task-owner'
+          if (text.includes('inherits parent context')) return 'inherits-context'
+          if (text.includes('not registered') || text.includes('does not declare')) return 'provider-unverified'
+          if (text.includes('descriptor')) return 'descriptor-unavailable'
+          if (text.includes('tree unavailable')) return 'tree-unavailable'
+          return 'unverified'
+        }
+
+        function buildRunReport(sustain, goal) {
+          const history = Array.isArray(sustain.history) ? sustain.history : []
+          const latest = sustain.checkpoint || null
+          const roundHistory = history.filter(item => item.kind === 'round')
+          const lastRetainedRound = roundHistory.length > 0 ? roundHistory[roundHistory.length - 1] : null
+          const goalInfo = goal && goal.goal ? goal.goal : null
+          const windowInfo = sustain.window || null
+          const roundsUsed = goal && windowInfo && Number.isFinite(goal.roundsStarted)
+            ? Math.max(0, goal.roundsStarted - windowInfo.baselineRounds)
+            : null
+          const elapsedMinutes = windowInfo ? Math.max(0, Math.floor((Date.now() - windowInfo.startedAt) / 60000)) : null
+          const reviews = latest && Array.isArray(latest.evidence)
+            ? latest.evidence.filter(item => item && item.kind === 'review').map(item => ({
+              evidenceId: item.id,
+              verified: !!(item.provenance && item.provenance.verified === true),
+              fresh: !!(item.provenance && item.provenance.fresh === true),
+              independent: !!(item.provenance && item.provenance.independent === true),
+              reasonCode: item.provenance && item.provenance.verified === true
+                ? null
+                : reviewerReasonCode(item.provenance && item.provenance.reason),
+            }))
+            : []
+          const guards = latest && Array.isArray(latest.guardEvidence)
+            ? latest.guardEvidence.map(item => ({
+              criterionId: item.criterionId,
+              passed: item.passed === true,
+              exitCode: item.exitCode ?? null,
+              timedOut: item.timedOut === true,
+              sandboxDenied: item.sandboxDenied === true,
+            }))
+            : []
+          const lastSearch = sustain.lastSearch || null
+          const health = lastSearch && lastSearch.health ? lastSearch.health : null
+          return JSON.stringify({
+            plugin: 'dsh-sustain-mode',
+            pluginVersion: PLUGIN_VERSION,
+            stateVersion: sustain.v,
+            generatedAt: new Date().toISOString(),
+            goalPhase: goalInfo ? goalInfo.phase : 'none',
+            stopReason: sustain.lastStop && sustain.lastStop.reason
+              ? sustain.lastStop.reason
+              : goalInfo && goalInfo.blockedReason ? goalInfo.blockedReason.code : null,
+            stopAt: sustain.lastStop && sustain.lastStop.at ? sustain.lastStop.at : null,
+            budgets: {
+              roundsUsed,
+              roundsBudget: sustain.config.rounds,
+              minutesBudget: sustain.config.minutes,
+              elapsedMinutes,
+              greenStreak: sustain.greenStreak,
+              depth: sustain.config.depth,
+              noProgressStreak: sustain.noProgressStreak,
+              noProgressLimit: sustain.config.noProgress,
+            },
+            checkpoints: {
+              retainedHistory: history.length,
+              retainedRounds: roundHistory.length,
+              historyLimit: 24,
+              possiblyTruncated: history.length >= 24,
+              current: latest ? {
+                kind: latest.kind,
+                round: latest.round,
+                allPass: latest.allPass,
+                progress: latest.progress,
+                criteria: (latest.criteria || []).map(criterion => ({ id: criterion.id, status: criterion.status })),
+                evidenceCount: Array.isArray(latest.evidence) ? latest.evidence.length : 0,
+                reviewerVerification: reviews,
+                guardVerification: guards,
+              } : null,
+              lastRetainedRound: lastRetainedRound ? {
+                seq: lastRetainedRound.seq,
+                at: lastRetainedRound.at,
+                round: lastRetainedRound.round,
+                allPass: lastRetainedRound.allPass,
+                progress: lastRetainedRound.progress,
+                evidenceCount: lastRetainedRound.evidenceCount,
+                reviewTotal: lastRetainedRound.reviewTotal || 0,
+                reviewVerified: lastRetainedRound.reviewVerified || 0,
+                guardCheckTotal: lastRetainedRound.guardCheckTotal || 0,
+                guardCheckPassed: lastRetainedRound.guardCheckPassed || 0,
+              } : null,
+            },
+            modes: {
+              permissionMode: sustain.config.permissionMode,
+              enhancedSearch: sustain.config.enhancedSearch === true,
+              searchPromptMode: sustain.config.searchPromptMode,
+              guardVerifyCommands: sustain.config.guardVerifyCommands === true,
+              teamRequireReview: sustain.config.teamRequireReview !== false,
+            },
+            search: lastSearch ? {
+              at: lastSearch.at,
+              promptMode: lastSearch.promptMode,
+              engineSetting: lastSearch.engineSetting,
+              engineNames: lastSearch.engineNames || [],
+              cacheHits: lastSearch.cacheHits || 0,
+              attemptedQueries: lastSearch.attemptedQueries || 0,
+              plannedQueries: lastSearch.plannedQueries || 0,
+              coolingCount: health ? health.coolingCount : 0,
+              cooling: health
+                ? (health.engines || []).filter(engine => engine.status === 'cooling').map(engine => ({
+                  engine: engine.id,
+                  failureClass: engine.failureClass || null,
+                  until: engine.until || null,
+                }))
+                : [],
+            } : null,
+          }, null, 2)
+        }
+
+        async function writeClipboardText(value) {
+          if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            await navigator.clipboard.writeText(value)
+            return
+          }
+          if (typeof document === 'undefined') throw new Error('clipboard unavailable')
+          const area = document.createElement('textarea')
+          area.value = value
+          area.setAttribute('readonly', '')
+          area.style.position = 'fixed'
+          area.style.opacity = '0'
+          document.body.appendChild(area)
+          area.select()
+          const ok = typeof document.execCommand === 'function' && document.execCommand('copy')
+          area.remove()
+          if (!ok) throw new Error('clipboard unavailable')
+        }
+
         function SidebarBody(props) {
           const sustain = props.useProjection('sustain')
           const goal = props.useProjection('goal')
+          const agentTeam = props.useProjection('agentTeam')
+          const subagentCatalog = props.useProjection('subagentCatalog')
           const [feedback, setFeedback] = useState('')
           const [feedbackBusy, setFeedbackBusy] = useState(false)
           const [feedbackMessage, setFeedbackMessage] = useState('')
           const [actionBusy, setActionBusy] = useState(false)
           const [actionMessage, setActionMessage] = useState('')
           const live = !!(sustain && sustain.window && goal && goal.goal && goal.goal.phase === 'active')
-          const now = useNow(live)
+          const teamClock = !!(sustain && sustain.supported && sustain.team && Array.isArray(subagentCatalog) && subagentCatalog.length > 0)
+          const now = useNow(live || teamClock)
 
           if (!sustain || !sustain.supported) {
             return h('div', { className: 'sustain-sidebar' },
@@ -556,6 +797,7 @@ window.__ModuleLoader__.load({
           const depthPercent = cfg.depth > 0 ? Math.min(100, sustain.greenStreak / cfg.depth * 100) : 100
           const noProgressPercent = cfg.noProgress > 0 ? Math.min(100, sustain.noProgressStreak / cfg.noProgress * 100) : 0
           const steerPercent = cfg.steerPerTurn > 0 ? Math.min(100, sustain.steersThisTurn / cfg.steerPerTurn * 100) : 100
+          const teamUsage = sustain.team ? teamUsageOf(agentTeam, subagentCatalog) : null
 
           function bar(percent) {
             return h('div', { className: 'sustain-bar' }, h('i', { style: { width: `${Math.max(0, Math.round(percent))}%` } }))
@@ -607,6 +849,80 @@ window.__ModuleLoader__.load({
           const checkpoint = sustain.checkpoint
           const plan = sustain.plan
           const outcomes = sustain.outcomes || []
+          const lastSearch = sustain.lastSearch || null
+          const healthEngines = lastSearch && lastSearch.health && Array.isArray(lastSearch.health.engines)
+            ? lastSearch.health.engines
+            : []
+          const coolingCount = lastSearch && lastSearch.health ? lastSearch.health.coolingCount : 0
+          const stopText = sustain.lastStop
+            ? `${sustain.lastStop.reason}${sustain.lastStop.at ? ` · ${new Date(sustain.lastStop.at).toLocaleTimeString()}` : ''}`
+            : t('noStopRecorded')
+
+          const teamUsageCard = teamUsage
+            ? h('details', { className: 'sustain-detail', style: { marginTop: 10 } },
+              h('summary', null, `${t('teamUsage')} · ${teamUsage.counts.in_progress} ${t('teamInProgress')} · ${teamUsage.workers.length} ${t('teamWorkers')}`),
+              h('div', { className: 'sustain-card', style: { marginTop: 6 } },
+                h('div', { className: 'sustain-history-meta' }, t('teamUsageNote')),
+                teamUsage.incomplete
+                  ? h('div', { className: 'sustain-error', style: { marginTop: 4, fontSize: 12 } }, t('teamUsageIncomplete'))
+                  : null,
+                h('div', { style: { marginTop: 8, fontSize: 12 } },
+                  `${t('teamTasks')}: ${t('teamPending')} ${teamUsage.counts.pending} · ${t('teamInProgress')} ${teamUsage.counts.in_progress} · ${t('teamCompleted')} ${teamUsage.counts.completed}${teamUsage.unowned > 0 ? ` · ${t('teamUnowned')} ${teamUsage.unowned}` : ''}`,
+                ),
+                teamUsage.total === 0
+                  ? h('div', { className: 'sustain-muted', style: { marginTop: 4, fontSize: 12 } }, t('teamNoTasks'))
+                  : null,
+                teamUsage.workers.length === 0
+                  ? h('div', { className: 'sustain-muted', style: { marginTop: 8, fontSize: 12 } }, t('teamNoWorkers'))
+                  : h('div', { style: { marginTop: 8 } },
+                    h('strong', { style: { fontSize: 12 } }, t('teamWorkers')),
+                    h('div', { style: { display: 'grid', gap: 4, marginTop: 4 } },
+                      teamUsage.workers.map(worker => {
+                        const age = worker.createdAt ? Math.max(0, Math.floor((now - worker.createdAt) / 60000)) : null
+                        const counts = worker.ownedTotal > 0
+                          ? t('teamWorkerTasks', { pending: worker.counts.pending, active: worker.counts.in_progress, completed: worker.counts.completed })
+                          : t('teamWorkerUnassigned')
+                        return h('div', { key: worker.id || worker.name, style: { fontSize: 12 } },
+                          h('div', null, `${worker.name}${worker.label && worker.label !== worker.name ? ` · ${worker.label}` : ''}`),
+                          h('div', { className: 'sustain-history-meta' },
+                            `${worker.mode}${age === null ? '' : ` · ${t('teamWorkerAge', { minutes: age })}`} · ${counts}`),
+                        )
+                      }),
+                    ),
+                  ),
+                h('div', { className: 'sustain-muted', style: { marginTop: 8, fontSize: 11 } }, t('tokenUsageNote')),
+              ),
+            )
+            : null
+
+          const engineHealthCard = h('details', { className: 'sustain-detail', style: { marginTop: 10 } },
+            h('summary', null, `${t('engineHealth')} · ${!lastSearch ? t('engineHealthNoData') : coolingCount > 0 ? `${coolingCount} ${t('engineCooling')}` : t('engineReady')}`),
+            h('div', { className: 'sustain-card', style: { marginTop: 6 } },
+              lastSearch
+                ? h('div', null,
+                  h('div', { style: { fontSize: 12 } }, `${t('lastSearchLabel')}: ${lastSearch.rawQuery}`),
+                  h('div', { className: 'sustain-history-meta', style: { marginTop: 4 } },
+                    `${t('searchTime')}: ${new Date(lastSearch.at).toLocaleTimeString()} · ${t('searchEnginesUsed')}: ${(lastSearch.engineNames || []).join(', ') || '—'} · ${t('searchCacheHits')}: ${lastSearch.cacheHits || 0} · ${t('searchQueriesCount')}: ${lastSearch.attemptedQueries || 0}/${lastSearch.plannedQueries || 0}`),
+                  h('div', { className: 'sustain-chips', style: { marginTop: 6 } },
+                    healthEngines.map(engine => h('span', {
+                      key: engine.id,
+                      className: `sustain-chip ${engine.status === 'cooling' ? 'none' : ''}`,
+                      title: engine.status === 'cooling'
+                        ? `${t('engineCooling')}${engine.failureClass ? ` (${engine.failureClass})` : ''}${engine.until ? ` · ${new Date(engine.until).toLocaleTimeString()}` : ''}`
+                        : t('engineReady'),
+                    }, engine.id))),
+                  lastSearch.notes && lastSearch.notes.length > 0
+                    ? h('details', { className: 'sustain-detail', style: { marginTop: 6 } },
+                      h('summary', null, `${t('searchNotes')} (${lastSearch.notes.length})`),
+                      h('ul', { className: 'sustain-evidence' },
+                        lastSearch.notes.map((note, index) => h('li', { key: index }, note))),
+                    )
+                    : null,
+                  h('div', { className: 'sustain-muted', style: { marginTop: 6, fontSize: 11 } }, t('engineHealthNote')),
+                )
+                : h('div', { className: 'sustain-muted', style: { fontSize: 12 } }, t('engineHealthEmpty')),
+            ),
+          )
 
           return h('div', { className: 'sustain-sidebar' },
             h('style', { dangerouslySetInnerHTML: { __html: CSS } }),
@@ -656,6 +972,11 @@ window.__ModuleLoader__.load({
                       : h('div', { className: 'sustain-stat-value sustain-muted' }, t('recentEmpty')),
                   ),
                 ),
+
+                teamUsageCard,
+                engineHealthCard,
+                h('div', { className: 'sustain-muted', style: { fontSize: 11, marginTop: 6 } },
+                  `${t('lastStop')}: ${stopText}`),
 
                 h('h3', null, t('plan')),
                 plan
@@ -762,8 +1083,22 @@ window.__ModuleLoader__.load({
 
         function SustainProgressView(props) {
           const sustain = props.useProjection('sustain')
+          const goal = props.useProjection('goal')
+          const [reportMessage, setReportMessage] = useState('')
           if (!sustain || !sustain.supported) return h(UnsupportedView, { title: t('viewProgress') })
           const history = Array.isArray(sustain.history) ? sustain.history.slice().reverse() : []
+          const stopText = sustain.lastStop
+            ? `${sustain.lastStop.reason}${sustain.lastStop.at ? ` · ${new Date(sustain.lastStop.at).toLocaleTimeString()}` : ''}`
+            : t('noStopRecorded')
+
+          async function copyReport() {
+            try {
+              await writeClipboardText(buildRunReport(sustain, goal))
+              setReportMessage(t('reportCopied'))
+            } catch (error) {
+              setReportMessage(t('reportCopyFailed', { message: errorText(error) }))
+            }
+          }
 
           function statusText(status) {
             if (status === 'pass') return t('statusPass')
@@ -776,6 +1111,13 @@ window.__ModuleLoader__.load({
             h('div', { className: 'sustain-view-inner' },
               h('h2', null, t('viewProgress')),
               h('p', { className: 'sustain-muted', style: { margin: '4px 0 16px' } }, t('progressIntro')),
+              h('div', { className: 'sustain-state-row', style: { margin: '0 0 10px', flexWrap: 'wrap' } },
+                h('span', { className: 'sustain-muted', style: { fontSize: 12 } }, `${t('lastStop')}: ${stopText}`),
+                h('button', { type: 'button', className: 'sustain-btn', onClick: copyReport }, t('copyReport')),
+              ),
+              reportMessage ? h('p', {
+                className: reportMessage === t('reportCopied') ? 'sustain-status-line' : 'sustain-error',
+              }, reportMessage) : null,
               history.length === 0
                 ? h('div', { className: 'sustain-card sustain-muted' }, t('progressEmpty'))
                 : history.map(item => h('div', { className: 'sustain-card sustain-history', key: item.seq },

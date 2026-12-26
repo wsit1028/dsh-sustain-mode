@@ -1,6 +1,6 @@
 # Sustain Mode (DSH Sustain mode)
 
-[中文](README.md) · [English](README.en.md) · [Changelog](CHANGELOG.md) · [Publishing guide](docs/PUBLISHING.md) · [Roadmap](docs/ROADMAP.md) · [GitHub repository](https://github.com/wsit1028/dsh-sustain-mode) · Version 1.2.0
+[中文](README.md) · [English](README.en.md) · [Changelog](CHANGELOG.md) · [Publishing guide](docs/PUBLISHING.md) · [Roadmap](docs/ROADMAP.md) · [GitHub repository](https://github.com/wsit1028/dsh-sustain-mode) · Version 1.3.0
 
 Give the current DSH session a **budgeted goal loop with acceptance gates**: every round requests the model again and reviews the previous round's results until acceptance truly passes. It provides two presets: **持续 · 单线（Solo）** (`sustain-solo`) for sequential tasks, and **持续 · 多线（Team）** (`sustain-team`) for parallel division of labor using DSH Agent Teams and Super Agent-style coordination. You can also optionally enable **dangerous permission auto-approval** and **enhanced search**; both features are off by default.
 
@@ -11,7 +11,7 @@ Requires DSH `0.3.0-rc.1` or a compatible `0.3.x`; running the tests requires No
 After publication to npm, you can install it as follows:
 
 ```powershell
-dsh plugin add dsh-sustain-mode@1.2.0
+dsh plugin add dsh-sustain-mode@1.3.0
 ```
 
 Before publication, you can also install from [GitHub source](https://github.com/wsit1028/dsh-sustain-mode), or choose a local directory under **Plugins → Add plugin**; see [docs/PUBLISHING.md](docs/PUBLISHING.md). If you encounter stale session cache after installation, restart DSH completely once.
@@ -200,6 +200,22 @@ The rerun results are recorded as `guardEvidence`, independent of model evidence
 
 This feature proves only that “this command exited 0 in this rerun.” It does not prove that the command covers the full meaning of the acceptance criterion, nor that the model's original evidence or the workspace state has not been fabricated; a `check` may be a meaningless command. The model must still follow the evidence-truthfulness requirements.
 
+## Observability (1.3)
+
+### Team usage panel
+
+In multi-line mode, the **Loop** page additionally reads DSH's native `agentTeam` and `subagentCatalog` projections (it does not create a parallel task state). It shows the task board's pending / in-progress / completed / unassigned counts, plus each **direct subagent's** name, mode, labels, creation age in minutes, and number of assigned tasks. It does not infer that “a worker is running” solely from task status, and it does not estimate token usage: the current DSH window has no verifiable token statistics, and the panel explicitly states that usage is not estimated. `wait_agent`, task ownership, and creation information are still only snapshots from DSH projections and cannot replace real process/resource usage. If `agentTeam.failure` is present, the panel shows a notice that the task-board projection reported an error and explains that the numbers above may be only the last valid snapshot.
+
+### Engine health panel
+
+After each `enhanced_search` returns (including when every query fails), the plugin writes a summary of the most recent search into the `sustain` projection through `tool/result` presentation metadata; the search text visible to the model remains unchanged. The engine health panel on the **Loop** page shows planned / attempted keyword counts, engines used, cache hits, each engine's status (ready / cooling, failure class, cooldown deadline), and search notes, covering all 11 concrete engines.
+
+This snapshot reflects only the in-process cooldown table **at the time of the most recent search**: neither the result cache (at most 64 entries) nor cooldown state is persisted to disk, and DSH clears both on restart; the panel is not a live countdown and does not actively refresh the cooldown table. When there are no search records, it shows an empty state.
+
+### Copy run report
+
+The **Progress** page provides a **Copy run report** button that generates a JSON diagnostic snippet containing the plugin/state version, goal phase, last stop reason, budget usage, the number of retained history checkpoints (at most 24 entries, with a truncation flag), the current checkpoint and last retained round, latest acceptance-criterion status, reviewer-provenance verification boolean results / reason codes, guard command exit status, and a search-engine cooldown summary. It does not contain the objective text, session id, raw command text, `check` text, full stdout/stderr, free-form reviewer error text, search keywords, or original search notes/error text; it is suitable for pasting into an issue or feedback. `lastStop` is derived from the guard's stop messages and the goal's pause/block/complete changes; resuming a goal preserves the previous stop reason, while creating a new goal clears it; it is shown on the Loop and Progress pages.
+
 ## Gear presets (inspired by GPT's tier model)
 
 At the top of the **Loop** category are one-click buttons to fill in a gear preset; clicking one modifies the draft, and you still need to click **Apply** for it to be written to the session parameters:
@@ -251,7 +267,7 @@ npm run check
 npm test
 ```
 
-The tests are fully offline and need no API key. Host tests cover: parameter defaults/validation; replay of the standard header + trailing `agent-preset/selected`; `prepend` for the `approval/request` listener; ask/off/readonly routing; allow / redirect / missing `NONE` alternative / high-risk allow fail-closed for automated review; enabling permissions and restoring on disable; enhanced search's prompt→keywords→**plugin's own engine runner** invocation (asserting no `web_search` tool call), LLM-failure fallback and disabled-mode error; the `fast`/`deep`/`ask` tiers; injection of a native `ask_user_question` answer into the rewrite; the search core's quota fallback/cooldown skipping, multi-engine dedupe, and `seenIn`; within-window search cache hits and re-query in a new window; Team auto-enable for the multi-line preset, worker/task caps, and the review-evidence gate; provenance branches for missing, unknown, forked, implementer-owned-task, and valid fresh child-session reviewers; evidence-driven progress/no-progress blocking; precedence of the time/round budget when team workers are still running; Solo completion's plan/fresh checkpoint/all-pass/depth gates; reminders for unreachable task owners and no reminder for reachable owners; `guardVerifyCommands` shell reruns, blocking on failure, and allowing on pass; and the runtime prompt and one-time Lead nudge of `teamDelegationBoost`. There are currently 29 offline tests.
+The tests are fully offline and need no API key. Host tests cover: parameter defaults/validation; replay of the standard header + trailing `agent-preset/selected`; `prepend` for the `approval/request` listener; ask/off/readonly routing; allow / redirect / missing `NONE` alternative / high-risk allow fail-closed for automated review; enabling permissions and restoring on disable; enhanced search's prompt→keywords→**plugin's own engine runner** invocation (asserting no `web_search` tool call), LLM-failure fallback and disabled-mode error; the `fast`/`deep`/`ask` tiers; injection of a native `ask_user_question` answer into the rewrite; the search core's quota fallback/cooldown skipping, multi-engine dedupe, and `seenIn`; the 11-engine health snapshot (cooldown class, remaining time, readiness state); within-window search cache hits and re-query in a new window; folding of search `lastSearch` metadata, including the failed-search snapshot when all queries fail; `lastStop` stop reason (preserved across resume and cleared for a new goal); Team auto-enable for the multi-line preset, worker/task caps, and the review-evidence gate; provenance branches for missing, unknown, forked, implementer-owned-task, and valid fresh child-session reviewers; evidence-driven progress/no-progress blocking; precedence of the time/round budget when team workers are still running; Solo completion's plan/fresh checkpoint/all-pass/depth gates; reminders for unreachable task owners and no reminder for reachable owners; `guardVerifyCommands` shell reruns, blocking on failure, and allowing on pass; and the runtime prompt and one-time Lead nudge of `teamDelegationBoost`. There are currently 31 offline tests.
 
 Packaging/publishing checks cover the version and license, `engines.dsh`, `exports`/`files`, guard defaults for both presets, Chinese and English locale keys and descriptions, the icon, and release docs. `npm pack --dry-run` should list all runtime files.
 
@@ -273,7 +289,8 @@ Suggested manual acceptance: create a new Solo or **持续 · 多线** session �
 - Permission auto-approval does not change the operating system's security boundary; OS-level UAC, DPAPI, kernel protection, etc. are decided by the operating system.
 - The default preset is Solo; Multi-line must be selected explicitly. Multi-line members share a workspace, and `write_scopes` is only a hint; there is no automatic worktree, file lock, or merge isolation.
 - This plugin does not implement OpenAI's hosted persistent reasoning; the **Persistent 24h** gear is only a 24-hour DSH round-loop window.
-- Parameter changes depend on the session log: if `command/run` records are manually deleted or modified, the configuration changes accordingly (the projection is a pure function); the `stateVersion=9` projection cache can be rebuilt by the plugin.
+- Parameter changes depend on the session log: if `command/run` records are manually deleted or modified, the configuration changes accordingly (the projection is a pure function); the `stateVersion=10` projection cache can be rebuilt by the plugin.
+- The team usage panel depends on DSH's `agentTeam` / `subagentCatalog` projections and covers only direct subagents' task ownership and creation time; it does not infer live process activity or estimate tokens. The engine health panel is an in-process cooldown snapshot from the last search, cleared on restart, not live state.
 - The search core embeds only 11 common engines, not all 36 dsh-free-search engines/extension installation/settings page/academic and platform tools. Without API keys, some engines are unavailable or rate-limited and fall back automatically; environment variables can supply optional keys. Content crawling and webpage extraction are not part of this tool; existing tools such as `web_fetch` still handle them.
 
 ## License and third parties

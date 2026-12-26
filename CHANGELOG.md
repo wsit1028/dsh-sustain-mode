@@ -3,6 +3,43 @@
 All notable changes to this project are recorded here. The project follows
 [Semantic Versioning](https://semver.org/).
 
+## [1.3.0] - 2026-12-26
+
+### Added
+
+- **Team usage panel.** The Loop view reads DSH's live `agentTeam` and
+  `subagentCatalog` projections and shows task counts (pending, in progress,
+  completed, unowned) plus each direct child's mode, label, creation age and
+  owned task counts. It does not add a parallel task store, does not claim live
+  process activity from task state, and explicitly notes that no token usage is
+  estimated without a measured window statistic.
+- **Engine health panel.** `enhanced_search` now records a structured
+  `lastSearch` snapshot through `tool/result` presentation metadata: engine
+  names, cache hits, planned vs attempted query counts, last search notes, and
+  all 11 engines' process-local cooldown status/failure class/until. The
+  snapshot is recorded even when every query fails. The Loop view shows the
+  snapshot and clearly labels it as last-search-only, in-process and cleared
+  on restart.
+- **Copyable run report.** The Progress view has a "Copy run report" action
+  with plugin/state version, goal phase, stop reason, budget usage, checkpoint
+  counts (retained history count, truncation flag, current checkpoint and last
+  retained round), latest criterion statuses, reviewer-provenance flags and
+  reason codes, guard exit status and search health summary. Session ids, raw
+  command checks/output digests/text, free-form reviewer errors, search
+  queries/notes and the objective are omitted.
+- `lastStop` tracks guard stop reasons (time/round budget, no-progress,
+  no-plan, no-checkpoint) and goal pause/block/complete transitions and is
+  shown in the Loop/Progress views; it survives a resume and clears for a
+  newly created goal.
+
+### Changed
+
+- Projection `stateVersion` is now 10.
+- `enhanced_search` returns a structured value internally (`text` + metadata)
+  while its model-facing rendered text remains unchanged.
+- Added tests for search health, structured search metadata folding, and
+  failed-search metadata, plus stop-reason tracking across resume.
+
 ## [1.2.0] - 2026-12-24
 
 ### Added

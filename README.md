@@ -1,6 +1,6 @@
 # 持续模式（DSH Sustain mode）
 
-[English](README.en.md) · [更新记录](CHANGELOG.md) · [发布指南](docs/PUBLISHING.md) · [路线图](docs/ROADMAP.md) · [GitHub 仓库](https://github.com/wsit1028/dsh-sustain-mode) · 版本 1.2.0
+[English](README.en.md) · [更新记录](CHANGELOG.md) · [发布指南](docs/PUBLISHING.md) · [路线图](docs/ROADMAP.md) · [GitHub 仓库](https://github.com/wsit1028/dsh-sustain-mode) · 版本 1.3.0
 
 给 DSH 当前会话加一个**有预算、有验收门禁的 goal 循环**：每一轮都会重新请求模型并审阅上一轮结果，直到验收真正通过。提供两个 preset：**持续 · 单线（Solo）**用于顺序任务，**持续 · 多线（Team）**用 DSH Agent Teams 和 Super Agent 式协调做并行分工。还可选开启**危险权限自动放行**和**增强搜索**；这两个功能默认都是关闭的。
 
@@ -11,7 +11,7 @@
 发布到 npm 后可以这样安装：
 
 ```powershell
-dsh plugin add dsh-sustain-mode@1.2.0
+dsh plugin add dsh-sustain-mode@1.3.0
 ```
 
 发布前也可以从 [GitHub 源码](https://github.com/wsit1028/dsh-sustain-mode) 安装，或在 **插件 → 添加插件** 中选择本地目录，参见 [docs/PUBLISHING.md](docs/PUBLISHING.md)。安装后若遇到旧会话缓存，完全重启一次 DSH。
@@ -200,6 +200,22 @@ DSH 的普通权限流程由 `approval` 策略控制。`never` 会在到达任�
 
 该功能证明的是「这条命令在本次重跑中退出 0」，并不证明它覆盖了验收标准的全部含义，也不证明模型原始证据或工作区状态没有被伪造；`check` 可能是无意义的命令。模型仍须遵守证据真实性要求。
 
+## 可观测性（1.3）
+
+### 团队用量面板
+
+`循环` 页在多线模式额外读取 DSH 原生 `agentTeam` 与 `subagentCatalog` 投影（不新建平行任务状态），显示任务板的待处理 / 进行中 / 已完成 / 未分配数量，以及每个**直接子智能体**的名称、模式、标签、创建于多少分钟前和名下任务计数。它不会仅凭任务状态推断“某个 worker 正在运行”，也不估算 token 用量：当前 DSH 窗口没有可核对的 token 统计，面板明确显示不估算。`wait_agent`、任务归属与创建信息仍然只是 DSH 投影的快照，不能替代真实进程/资源用量。若 `agentTeam.failure` 存在，面板会提示任务板投影有错误，并说明以上数字可能只是最后一份有效快照。
+
+### 引擎健康面板
+
+每次 `enhanced_search` 返回后（包括所有查询都失败的路径），插件把最近一次搜索摘要通过 `tool/result` 的展示元数据写入 `sustain` 投影，模型可见的搜索文本本身不变。`循环` 页的引擎健康面板显示计划关键词数 / 实际尝试数、使用引擎、缓存命中、各引擎状态（可用 / 冷却中、失败类别、冷却截止时间）和搜索备注，共 11 个具体引擎。
+
+该快照只反映**最近一次搜索时**的进程内冷却表：最多 64 条结果缓存与冷却状态都不落盘，DSH 重启清空；面板不是实时倒计时，也不会主动刷新冷却表。没有搜索记录时显示空状态。
+
+### 复制运行摘要
+
+`进度` 页提供「复制运行摘要」按钮，生成一段 JSON 诊断信息，包含插件/状态版本、目标阶段、最近停止原因、预算用量、保留的历史检查点数量（最多 24 条，带截断标记）、当前检查点与最近保留的 round、最新验收标准状态、审查者来源核验布尔结果/原因类别、守卫命令退出状态和搜索引擎冷却摘要。它不包含目标正文、会话 id、原始命令文本、`check` 文本、完整 stdout/stderr、审查者自由文本错误、搜索关键词或搜索备注/错误原文；适合粘贴到 issue 或反馈中。`lastStop` 由守卫的停止消息以及 goal 的 pause/block/complete 变更推导，恢复 goal 时保留上次停止原因，新建 goal 时清零；显示在循环和进度页。
+
 ## 档位预设（参考 GPT 的档位思路）
 
 「循环」分类顶部提供一键填充档位的按钮，点击后修改草稿，仍需按「应用」才会写入会话参数：
@@ -251,7 +267,7 @@ npm run check
 npm test
 ```
 
-测试完全离线、不需要 API key。Host 测试覆盖：参数默认/校验；标准 header + 后置 `agent-preset/selected` 的重放；`approval/request` listener 的 `prepend`；ask/off/readonly 分流；自动审查的 allow / redirect / NONE 平替缺失 / 高风险 allow fail-closed；权限启用与关闭恢复；增强搜索的 prompt→关键词→**插件自带引擎 runner** 调用（断言没有 `web_search` 工具调用），LLM 失败 fallback 与关闭报错；`fast`/`deep`/`ask` 档位；原生 `ask_user_question` 答案注入改写；搜索核心的 quota 回退/冷却跳过、多引擎去重与 `seenIn`；窗口内搜索缓存命中与新窗口重查；多线 preset 的 Team 自动开启、worker/task 上限与审查证据门禁；reviewer 缺失、未知、fork、实现者任务归属与有效新鲜子会话的溯源分支；证据驱动的 progress/无进展阻塞；时限/轮数预算在团队 worker 仍在运行时的优先级；单线 complete 的计划/新鲜检查点/全通过/深度门禁；不可达任务 owner 的提醒与可达 owner 不提醒；`guardVerifyCommands` 的 shell 重跑、失败阻断与通过放行；`teamDelegationBoost` 的运行时提示与一次性 Lead nudge。当前共 29 项离线测试。
+测试完全离线、不需要 API key。Host 测试覆盖：参数默认/校验；标准 header + 后置 `agent-preset/selected` 的重放；`approval/request` listener 的 `prepend`；ask/off/readonly 分流；自动审查的 allow / redirect / NONE 平替缺失 / 高风险 allow fail-closed；权限启用与关闭恢复；增强搜索的 prompt→关键词→**插件自带引擎 runner** 调用（断言没有 `web_search` 工具调用），LLM 失败 fallback 与关闭报错；`fast`/`deep`/`ask` 档位；原生 `ask_user_question` 答案注入改写；搜索核心的 quota 回退/冷却跳过、多引擎去重与 `seenIn`；11 引擎健康快照（冷却类别、剩余时长、就绪状态）；窗口内搜索缓存命中与新窗口重查；搜索 lastSearch 元数据折叠；lastStop 停止原因（恢复后保留，新建 goal 清零）；多线 preset 的 Team 自动开启、worker/task 上限与审查证据门禁；reviewer 缺失、未知、fork、实现者任务归属与有效新鲜子会话的溯源分支；证据驱动的 progress/无进展阻塞；时限/轮数预算在团队 worker 仍在运行时的优先级；单线 complete 的计划/新鲜检查点/全通过/深度门禁；不可达任务 owner 的提醒与可达 owner 不提醒；`guardVerifyCommands` 的 shell 重跑、失败阻断与通过放行；`teamDelegationBoost` 的运行时提示与一次性 Lead nudge。当前共 31 项离线测试。
 
 打包/发布检查覆盖版本与 license、`engines.dsh`、`exports`/`files`、两个 preset 的 guard 默认值、中英文 locale 键与描述、图标和 release 文档。`npm pack --dry-run` 应列出所有运行文件。
 
@@ -273,7 +289,8 @@ npm test
 - 权限自动放行不修改系统安全边界；OS 级 UAC、DPAPI、内核保护等由操作系统决定。
 - 默认 preset 是单线；多线必须显式选择。多线成员共享工作区，`write_scopes` 仅是提示，没有自动 worktree、文件锁或合并隔离。
 - 本插件没有实现 OpenAI 的 hosted persistent reasoning；`持续 24h` 档位只是 24 小时的 DSH 轮次循环窗口。
-- 参数变更依赖会话日志：若手动删改 `command/run` 记录，配置也会随之改变（投影是纯函数）；`stateVersion=9` 的投影缓存可由插件重建。
+- 参数变更依赖会话日志：若手动删改 `command/run` 记录，配置也会随之改变（投影是纯函数）；`stateVersion=10` 的投影缓存可由插件重建。
+- 团队用量面板依赖 DSH 的 `agentTeam` / `subagentCatalog` 投影，只覆盖直接子智能体的任务归属与创建时间，不推断进程实时活动，不估算 token；引擎健康面板是上次搜索时的进程内冷却快照，重启清空，不是实时状态。
 - 搜索核心只内嵌 11 个常用引擎，不是 dsh-free-search 的全部 36 个引擎/扩展安装/设置页/学术与平台工具。无 API key 时部分引擎不可用或被限流，会自动回退；可用环境变量提供可选 key。内容爬取和网页提取不在此工具内，仍由现有 `web_fetch` 等工具负责。
 
 ## 许可与第三方
